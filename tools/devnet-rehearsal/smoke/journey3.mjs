@@ -317,6 +317,51 @@ async function main() {
   tr = await ok(`/trades?trader=${A.T}&challenge_id=${A.challenge}`);
   check(tr.trades.length === 2 && tr.trades[1].phase === 2 && tr.summary.closed === 2, `GET /trades now lists both trades (phases ${tr.trades.map((x) => x.phase).join(", ")})`);
 
+  log("== 6. one-click trading: a session key delegated by the wallet (POST /session), its orders, a restart");
+  const sessionKey = web3.Keypair.generate();
+  const sessionB58 = sessionKey.publicKey.toBase58();
+  const expiry = Math.floor(Date.now() / 1000) + 3600;
+  const delegation = Buffer.from(`SL8LEV-SESSION|${A.address}|${sessionB58}|${expiry}`);
+  const strangerSig = signBytes(sessionKey, delegation);
+  const s0 = await api("/session", { trader: A.T, challenge_id: A.challenge, session: sessionB58, expiry, sig: hex(strangerSig) });
+  check(s0.status === 400 && /not signed/.test(s0.json?.error ?? ""), `a delegation signed by the session key itself is refused (HTTP ${s0.status}: ${s0.json?.error})`);
+  const tooLong = await api("/session", { trader: A.T, challenge_id: A.challenge, session: sessionB58, expiry: expiry + 13 * 3600, sig: hex(signBytes(A.kp, Buffer.from(`SL8LEV-SESSION|${A.address}|${sessionB58}|${expiry + 13 * 3600}`))) });
+  check(tooLong.status === 400 && /12 hours/.test(tooLong.json?.error ?? ""), `a session longer than 12 h is refused (HTTP ${tooLong.status})`);
+  // an order signed by the session key BEFORE the delegation is refused
+  const bySession = async (o) => {
+    const acc = await A.account();
+    const nonce = acc.next_nonce;
+    const immediate = o.kind === K.market || o.kind === K.close;
+    const order = orderBytes({ ...o, time: Math.floor(Date.now() / 1000) + (immediate ? 0 : 2) });
+    const sig = signBytes(sessionKey, signingMessage(acc.account_hex, nonce, order));
+    return api("/order", { trader: A.T, challenge_id: A.challenge, nonce, order: hex(order), sig: hex(sig) });
+  };
+  const early = await bySession({ kind: K.market, side: BUY, qty: SMALL });
+  check(early.status === 422 && /BadSignature/.test(early.json?.error ?? ""), `before the delegation a session-signed order is refused (HTTP ${early.status}: ${early.json?.error})`);
+  const sOk = await api("/session", { trader: A.T, challenge_id: A.challenge, session: sessionB58, expiry, sig: hex(signBytes(A.kp, delegation)) });
+  check(sOk.status === 200 && sOk.json?.session === sessionB58, `the wallet's delegation is accepted (HTTP ${sOk.status}), expiry ${expiry}`);
+  const o1 = await bySession({ kind: K.market, side: BUY, qty: SMALL });
+  check(o1.status === 200 && o1.json?.accepted === true, `a session-signed market buy is accepted with no wallet signature (HTTP ${o1.status})`);
+  await A.position(SMALL);
+  const o2 = await bySession({ kind: K.close });
+  check(o2.status === 200, `a session-signed close is accepted (HTTP ${o2.status})`);
+  a = await A.flat();
+  const stranger = web3.Keypair.generate();
+  const acc = await A.account();
+  const order = orderBytes({ kind: K.market, side: BUY, qty: SMALL, time: Math.floor(Date.now() / 1000) });
+  const o3 = await api("/order", { trader: A.T, challenge_id: A.challenge, nonce: acc.next_nonce, order: hex(order), sig: hex(signBytes(stranger, signingMessage(acc.account_hex, acc.next_nonce, order))) });
+  check(o3.status === 422 && /BadSignature/.test(o3.json?.error ?? ""), `an order signed by an undelegated key is still refused (HTTP ${o3.status})`);
+  const headBefore = { seq: a.evaluator.seq, head: a.evaluator.head, trades: (await ok(`/trades?trader=${A.T}&challenge_id=${A.challenge}`)).trades.length };
+  await restart();
+  const after = await A.account();
+  const tradesAfter = (await ok(`/trades?trader=${A.T}&challenge_id=${A.challenge}`)).trades.length;
+  check(after.evaluator.seq === headBefore.seq && after.evaluator.head === headBefore.head && after.chain.in_sync && tradesAfter === headBefore.trades, `after a restart the log with the delegation and the session-signed orders replays to the same head (seq ${after.evaluator.seq}), in sync, ${tradesAfter} trades`);
+  const o4 = await bySession({ kind: K.market, side: BUY, qty: SMALL });
+  check(o4.status === 200, `after the restart the session still signs (HTTP ${o4.status})`);
+  await A.position(SMALL);
+  await A.accepted("close (wallet-signed: both keys work)", { kind: K.close });
+  await A.flat();
+
   log(`== result: ${checks - failed} of ${checks} checks passed${failed ? `, ${failed} FAILED` : ""}`);
 }
 

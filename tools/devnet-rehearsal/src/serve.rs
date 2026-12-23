@@ -26,7 +26,7 @@ use std::time::Duration;
 use anchor_lang::solana_program::pubkey::Pubkey;
 use base64::Engine as _;
 use evaluator::codec::{IntentKind, OrderIntent, ORDER_LEN};
-use evaluator::{AccountParams, Batch, BatchPolicy, ChainView, Evaluator, PassDecision, ReplayCheck, SignedIntent, Status};
+use evaluator::{AccountParams, Batch, BatchPolicy, ChainView, Evaluator, IntentVerifier, PassDecision, ReplayCheck, SignedIntent, Status};
 use serde_json::{json, Value};
 use setl8_lev_trading::constants::{PASS_CONFIRMED, PASS_REQUESTED};
 use solana_message::Message;
@@ -242,6 +242,68 @@ pub fn relayable(tx: &Transaction, lev: &Pubkey) -> Result<&'static str, String>
     found.ok_or_else(|| "the transaction carries no open_account or request_advance instruction".to_string())
 }
 
+// ---------------------------------------------------------------------------------------------------- one-click trading
+
+/// The longest a one-click session may last (12 h).
+pub const SESSION_MAX_SECS: i64 = 12 * 3600;
+
+/// The text the trader's wallet signs to delegate order signing to a session key:
+/// `SL8LEV-SESSION|<account base58>|<session public key base58>|<expiry unix seconds>`.
+pub fn session_message(account: &Pubkey, session: &[u8; 32], expiry: i64) -> Vec<u8> {
+    format!("SL8LEV-SESSION|{account}|{}|{expiry}", bs58::encode(session).into_string()).into_bytes()
+}
+
+/// A delegation the trader signed: orders signed by `key` are the trader's until `expiry` (compared with the ORDER's own
+/// client time, so a replay of the log decides exactly as the live run did).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub key: [u8; 32],
+    pub expiry: i64,
+}
+
+/// The account's verifier: the trader's own key, or a session key whose delegation is in the account log BEFORE the first order
+/// that uses it. Sessions are shared with the `Host` (it adds them as their `sess` entries are applied, in log order).
+#[derive(Clone, Default)]
+pub struct SessionVerifier {
+    pub sessions: std::sync::Arc<std::sync::Mutex<Vec<Session>>>,
+}
+
+/// The order's `client_time` from a signing message (`SL8LEV|` 7 + account 32 + `|` + nonce 4 + `|` + order 48; client time is
+/// the order's last 8 bytes).
+fn message_client_time(message: &[u8]) -> Option<i64> {
+    let at = 7 + 32 + 1 + 4 + 1 + 40;
+    Some(i64::from_le_bytes(message.get(at..at + 8)?.try_into().ok()?))
+}
+
+impl IntentVerifier for SessionVerifier {
+    fn verify(&self, trader: &[u8; 32], message: &[u8], sig: &[u8; 64]) -> bool {
+        if Ed25519Check.verify(trader, message, sig) {
+            return true;
+        }
+        let Some(time) = message_client_time(message) else { return false };
+        let sessions = self.sessions.lock().map(|s| s.clone()).unwrap_or_default();
+        sessions.iter().any(|s| time <= s.expiry && Ed25519Check.verify(&s.key, message, sig))
+    }
+}
+
+/// Checks a delegation: the trader's signature over `session_message`, and an expiry at most `SESSION_MAX_SECS` after `now`
+/// (`now` = the time the delegation was first accepted, logged with it). The same check runs on replay.
+pub fn check_delegation(account: &Pubkey, trader: &[u8; 32], session: &[u8; 32], expiry: i64, now: i64, sig: &[u8; 64]) -> Result<(), String> {
+    if expiry <= now {
+        return Err("the session has already expired".into());
+    }
+    if expiry > now + SESSION_MAX_SECS {
+        return Err("a session may last at most 12 hours".into());
+    }
+    if session == trader {
+        return Err("the session key must not be the wallet key".into());
+    }
+    if !Ed25519Check.verify(trader, &session_message(account, session, expiry), sig) {
+        return Err("the delegation is not signed by this account's wallet".into());
+    }
+    Ok(())
+}
+
 /// Whether `origin` is one of the allowed browser origins (exact match, no wildcard).
 pub fn origin_allowed<'a>(allowed: &'a [String], origin: Option<&str>) -> Option<&'a str> {
     let o = origin?;
@@ -348,6 +410,8 @@ struct Host {
     /// entry drains the same batches again), so it needs no file of its own.
     trades: Vec<Value>,
     fees: FeeBook,
+    /// The account's session keys (shared with its `SessionVerifier`).
+    sessions: std::sync::Arc<std::sync::Mutex<Vec<Session>>>,
 }
 
 impl Host {
@@ -404,6 +468,15 @@ impl Host {
             // a confirmed pass of phases 2 to 5 is on chain and waits out its delay: nothing changes in the evaluator
             "confirmed" => self.decision = None,
             "open" => {}
+            "sess" => {
+                let key: [u8; 32] = e.get("key").and_then(Value::as_str).and_then(unhex).and_then(|b| b.try_into().ok()).ok_or("log entry sess: bad key")?;
+                let sig: [u8; 64] = e.get("sig").and_then(Value::as_str).and_then(unhex).and_then(|b| b.try_into().ok()).ok_or("log entry sess: bad sig")?;
+                let (expiry, now) = (int("expiry")?, int("now")?);
+                check_delegation(&self.address, &self.a.trader.to_bytes(), &key, expiry, now, &sig).map_err(|e| format!("log entry sess: {e}"))?;
+                if let Ok(mut s) = self.sessions.lock() {
+                    s.push(Session { key, expiry });
+                }
+            }
             other => return Err(format!("unknown log entry {other}")),
         }
         Ok(())
@@ -623,9 +696,11 @@ impl Server {
         };
         let mut rules = r.launch.rules_cfg(self.mock_proofs);
         rules.ruleset_version = on.ruleset_version;
-        let ev = Evaluator::new(rules, params, Box::new(Ed25519Check)).map_err(|e| format!("evaluator config: {e:?}"))?;
+        let verifier = SessionVerifier::default();
+        let sessions = verifier.sessions.clone();
+        let ev = Evaluator::new(rules, params, Box::new(verifier)).map_err(|e| format!("evaluator config: {e:?}"))?;
         let a = AcctRef { name: format!("live-{}", &key[..key.len().min(8)]), trader, challenge_id };
-        let mut h = Host { a, address, ev, log, unposted: Vec::new(), watch: BTreeMap::new(), last_post: wall_now(), retry_at: 0, max_nonce: 0, error: None, decision: None, sigs: Vec::new(), trades: Vec::new(), fees: FeeBook::default() };
+        let mut h = Host { a, address, ev, log, unposted: Vec::new(), watch: BTreeMap::new(), last_post: wall_now(), retry_at: 0, max_nonce: 0, error: None, decision: None, sigs: Vec::new(), trades: Vec::new(), fees: FeeBook::default(), sessions };
         if lines.is_empty() {
             h.append(&header)?;
         }
@@ -904,6 +979,21 @@ impl Server {
             "account": h.address.to_string(),
             "trades": trades,
             "summary": {"closed": h.trades.len(), "wins": wins, "losses": losses, "credited_micro": total, "fees_micro": h.fees.total},
+        })
+    }
+
+    /// `POST /session {trader, challenge_id, session (base58 public key), expiry, sig (hex, the wallet's signature over
+    /// session_message)}`: one-click trading. The delegation is logged BEFORE it is used, so a replay accepts the same orders.
+    fn session(&mut self, r: &mut Rehearsal, body: &Value) -> Reply {
+        let (trader, id) = Self::target(&BTreeMap::new(), body)?;
+        let Some(key) = body.get("session").and_then(Value::as_str).and_then(|s| bs58::decode(s).into_vec().ok()).and_then(|b| <[u8; 32]>::try_from(b).ok()) else { return bad("session: a base58 public key is required") };
+        let Some(expiry) = body.get("expiry").and_then(Value::as_i64) else { return bad("expiry: unix seconds are required") };
+        let Some(sig) = body.get("sig").and_then(Value::as_str).and_then(unhex).and_then(|b| <[u8; 64]>::try_from(b).ok()) else { return bad("sig: 64 bytes of hex are required") };
+        let now = wall_now();
+        self.with_host(r, trader, id, |_, _, h| {
+            check_delegation(&h.address, &trader.to_bytes(), &key, expiry, now, &sig).map_err(|e| (400, e))?;
+            h.record(json!({"k": "sess", "key": hex(&key), "expiry": expiry, "now": now, "sig": hex(&sig)})).map_err(|e| (500, e))?;
+            Ok(json!({"session": bs58::encode(key).into_string(), "expiry": expiry, "note": "orders signed by this key are accepted until the expiry; they are not accepted by the public verifier (setl8-verify checks the wallet key only)"}))
         })
     }
 
@@ -1354,6 +1444,7 @@ impl Server {
             ("GET", "/trades") => Self::target(&req.query, &Value::Null).and_then(|(t, id)| self.with_host(r, t, id, |srv, r, h| Ok(srv.trades_json(r, h)))),
             ("GET", "/vault") => self.vault_json(r),
             ("POST", "/tx/send") => self.tx_send(r, &json_body()),
+            ("POST", "/session") => self.session(r, &json_body()),
             ("POST", "/faucet") => self.faucet(r, &json_body()),
             ("POST", "/order") => self.order(r, &json_body()),
             ("POST", "/pass") => self.pass(r, &json_body()),
@@ -1782,6 +1873,53 @@ mod tests {
         assert_eq!(book.open.get(&0), Some(&7));
         // replaying the same batches from scratch gives the same list (what a restart does)
         assert_eq!(run().1, trades);
+    }
+
+    #[test]
+    fn a_session_key_signs_for_the_trader_only_after_its_delegation_and_until_its_expiry() {
+        use ed25519_dalek::Signer as _;
+        let trader = seeded(1);
+        let session = seeded(2);
+        let account = Pubkey::new_unique();
+        let (t, s) = (trader.public.to_bytes(), session.public.to_bytes());
+        let now = 1_794_900_000;
+        // an order message whose client time is `time`
+        let msg = |time: i64| {
+            let mut order = [0u8; ORDER_LEN];
+            order[40..48].copy_from_slice(&time.to_le_bytes());
+            evaluator::codec::signing_message(&account.to_bytes(), 3, &order)
+        };
+        assert_eq!(message_client_time(&msg(now + 5)), Some(now + 5));
+        let v = SessionVerifier::default();
+        // the trader's own signature: always
+        assert!(v.verify(&t, &msg(now), &trader.sign(&msg(now)).to_bytes()));
+        // the session's signature: refused before the delegation is applied
+        assert!(!v.verify(&t, &msg(now), &session.sign(&msg(now)).to_bytes()));
+        // the delegation: checked, then registered
+        let expiry = now + 3600;
+        let deleg = trader.sign(&session_message(&account, &s, expiry)).to_bytes();
+        assert_eq!(check_delegation(&account, &t, &s, expiry, now, &deleg), Ok(()));
+        v.sessions.lock().unwrap().push(Session { key: s, expiry });
+        assert!(v.verify(&t, &msg(now + 10), &session.sign(&msg(now + 10)).to_bytes()));
+        // an order dated after the expiry, or signed by another key, is refused
+        assert!(!v.verify(&t, &msg(expiry + 1), &session.sign(&msg(expiry + 1)).to_bytes()));
+        let other = seeded(3);
+        assert!(!v.verify(&t, &msg(now + 10), &other.sign(&msg(now + 10)).to_bytes()));
+        // bad delegations: wrong signer, other account, too long, expired, the wallet key itself
+        assert!(check_delegation(&account, &t, &s, expiry, now, &session.sign(&session_message(&account, &s, expiry)).to_bytes()).unwrap_err().contains("not signed"));
+        assert!(check_delegation(&Pubkey::new_unique(), &t, &s, expiry, now, &deleg).unwrap_err().contains("not signed"));
+        let long = now + SESSION_MAX_SECS + 1;
+        assert!(check_delegation(&account, &t, &s, long, now, &trader.sign(&session_message(&account, &s, long)).to_bytes()).unwrap_err().contains("12 hours"));
+        assert!(check_delegation(&account, &t, &s, now, now, &trader.sign(&session_message(&account, &s, now)).to_bytes()).unwrap_err().contains("expired"));
+        assert!(check_delegation(&account, &t, &t, expiry, now, &trader.sign(&session_message(&account, &t, expiry)).to_bytes()).unwrap_err().contains("must not be"));
+        assert_eq!(String::from_utf8(session_message(&account, &s, expiry)).unwrap(), format!("SL8LEV-SESSION|{account}|{}|{expiry}", bs58::encode(s).into_string()));
+    }
+
+    /// A keypair from a fixed seed (test keys only).
+    fn seeded(seed: u8) -> ed25519_dalek::Keypair {
+        let secret = ed25519_dalek::SecretKey::from_bytes(&[seed; 32]).unwrap();
+        let public = ed25519_dalek::PublicKey::from(&secret);
+        ed25519_dalek::Keypair { secret, public }
     }
 
     #[test]

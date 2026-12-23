@@ -177,6 +177,23 @@ Added on branch `app-host` (17 Nov) for the browser apps (web on 3100, terminal 
 - **`GET /vault`** → `{"vault_program","vault_state","currency","pools":[{"symbol":"USDC","mint","pool","balance_micro","floor_micro"},{"symbol":"USDT",..}],"open_claims_count","open_claims_total_micro","cycle_id","cycle_active","last_cycle_started_at","next_cycle_allowed_at","min_gap_secs":432000,"cluster_time","host_claims":[{"claim","trader","request_id","owed_micro"}]}`.
   Read only. `next_cycle_allowed_at` = last cycle start + 432,000 s (the vault's 5-day minimum gap), or the cluster time when no cycle has run.
 
+- **`POST /session {trader, challenge_id, session (base58 public key), expiry (unix s), sig (hex)}`** → `{"session","expiry","note"}`:
+  one-click trading (PORT-SPEC, OFF by default in the terminal). `sig` is the trader wallet's signature over the text
+  `SL8LEV-SESSION|<account base58>|<session public key base58>|<expiry>`; the expiry must be in the future and at most 12 h away;
+  the session key must not be the wallet key. The delegation is written to the account log (`{"k":"sess",...}`) BEFORE any order
+  can use it, and every replay re-checks it, so a restart accepts exactly the same orders (journey3 section 6: same head after a
+  restart). The account's verifier (`SessionVerifier`) accepts the wallet key, or a delegated session key for an order whose own
+  `client_time` is not after the session's expiry (the order's time, not the wall clock: replay is deterministic).
+
+### One-click trading trades verifiability for convenience (read before turning it on)
+
+Every order of the normal mode is signed by the trader's wallet, so anyone can check the posted intents against the trader key.
+A session-signed order is signed by a key the wallet delegated: **the public verifier (`setl8-verify`) checks the wallet key only
+and does NOT accept session-signed intents.** An account traded in one-click mode is therefore not independently verifiable from
+its intents file until the verifier learns delegations (it would need the `sess` entries: the delegation text, the wallet's
+signature over it and the expiry). This mode is a devnet convenience. The session secret lives in the browser tab's memory only
+(never stored); closing the tab, switching it off or 12 hours end it. With the toggle off, behaviour is exactly as before.
+
 ## Honest limits (say these out loud when showing it)
 
 1. Prices are real public prices from each market's launch source (GMX tickers, the Hyperliquid xyz oracle price), fetched by plain
