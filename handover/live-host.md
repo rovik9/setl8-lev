@@ -42,6 +42,11 @@ scripts/devnet-rehearsal.sh selftest stop
 scripts/devnet-rehearsal.sh --cluster devnet serve          # then open http://127.0.0.1:8797/
 ```
 
+With the demo stack: `~/Documents/setl8-integration/demo-up.sh live-host` starts only this host (pid and start identity recorded, the
+RPC URL never printed or stored), `demo-down.sh live-host` stops it, `demo-up.sh status` and `demo-preflight.sh` show it (INFO). The
+front shows an external link "Live devnet terminal" on `/my-account` and in the landing footer only when it is built or started with
+`VITE_LIVE_HOST_URL=http://127.0.0.1:8797/`.
+
 If `cargo build --offline` says "failed to download": cargo cleaned its crate cache. Build with the directory source the script's
 `build` command makes: `--config 'source.crates-io.replace-with="vendored-local"' --config "source.vendored-local.directory=\"$HOME/.setl8-devnet-lev/vendor-tools\""`.
 
