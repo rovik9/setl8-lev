@@ -4,7 +4,13 @@ Public data only. Machine-readable twin: `handover/devnet-deployment.json`.
 
 **The admin keys of this deployment are throwaway keys of a rehearsal. They must never be reused anywhere.**
 
-The core vault holds a product registry; one product is registered: lev trading (the leveraged-trading challenge).
+The vault with a product registry, one product registered: lev trading (the leveraged-trading challenge).
+
+- generated at (UTC): `2026-11-02T12:25:35Z`
+- cluster slot at generation: `517854253`
+- lev commit: `19c677c936050acc3236d0c4c6c822ad91dad7be`
+- vault commit: `4ca958c7b958a3de2e07cc9060cf3a4a93060396`
+- build recipe: `git checkout <lev_commit>; export RUSTUP_TOOLCHAIN=stable; scripts/build-test-so.sh  # prints the localnet sha256 43fdd9356c774ea343686e5f6bf781b998a01670664c2af6b8233bf97f22bc1b ; scripts/devnet-rehearsal.sh --cluster devnet build  # scratch builds of the vault (vault_commit) and of the lev program with throwaway ids and admin keys: prints the same localnet hash for the scratch build without swaps, then the sha256 and size of the two deployed .so files`
 
 ## Cluster
 
@@ -85,7 +91,6 @@ The core vault holds a product registry; one product is registered: lev trading 
 - test USDT mint: [`9qfVj2AgFpWVM4jowh2nNkQHcjKECPhJnWbkW9y71BVo`](https://explorer.solana.com/address/9qfVj2AgFpWVM4jowh2nNkQHcjKECPhJnWbkW9y71BVo?cluster=devnet)
 - fee wallet (also the test mint authority): [`98j1TXdxt77vsDVcLmABWyMP2bWXVoYqRg85nGVGvcth`](https://explorer.solana.com/address/98j1TXdxt77vsDVcLmABWyMP2bWXVoYqRg85nGVGvcth?cluster=devnet)
 - evaluator public key: [`9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7`](https://explorer.solana.com/address/9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7?cluster=devnet)
-- evaluator key file (local devnet use only; the file is not part of this manifest): `~/.setl8-devnet-lev/evaluator.json`
 - vault admin SL8 (throwaway): [`HiB78C1x7TMsHzkAzvxwaVGvkFCPFdxy4WzcV2NmE9i2`](https://explorer.solana.com/address/HiB78C1x7TMsHzkAzvxwaVGvkFCPFdxy4WzcV2NmE9i2?cluster=devnet)
 - vault admin ROV (throwaway): [`2hdsCzasnWDo96STaZYNWaFUoHWt5qLQGrMTwGqU5HtH`](https://explorer.solana.com/address/2hdsCzasnWDo96STaZYNWaFUoHWt5qLQGrMTwGqU5HtH?cluster=devnet)
 - lev admin SL8 (throwaway): [`AbJ7iwVVrZHjkVgHmuKgUVdYW3qVRjLZNKnKECYR6Shf`](https://explorer.solana.com/address/AbJ7iwVVrZHjkVgHmuKgUVdYW3qVRjLZNKnKECYR6Shf?cluster=devnet)
@@ -93,11 +98,26 @@ The core vault holds a product registry; one product is registered: lev trading 
 - upgrade authority (throwaway): [`GxDJcsyKDk7iS3eAhDGigsTWmuBvzY5z8WkNhVPP2a9p`](https://explorer.solana.com/address/GxDJcsyKDk7iS3eAhDGigsTWmuBvzY5z8WkNhVPP2a9p?cluster=devnet)
 - address lookup table: none was created by this run
 
+## Payout
+
+- payout claim of A1: [`71ufTEdhUJ8j7HUuyKvLSFWgtxPiL55vX7GsjYuYjCpW`](https://explorer.solana.com/address/71ufTEdhUJ8j7HUuyKvLSFWgtxPiL55vX7GsjYuYjCpW?cluster=devnet)
+- claim amount (micro USDC): `200000000`
+- claim status: `closed: paid in full`
+- trader token balance before (micro USDC): `99933736000`
+- trader token balance after (micro USDC): `100133736000`
+- pool funding: `test liquidity deposited into the payout pool at setup (test USDC minted by the test mint authority), plus the challenge fee splits; no further deposit was needed for the payout`
+- `finalize_pass`: [PhXjSTyGCZfQ8aceuDXwbiWsGBCppcXTGDz6iXnFB4p2aQCVsA7tEkb915dNARwnFM8Zf3CbhKpSrC6RMvpPLye](https://explorer.solana.com/tx/PhXjSTyGCZfQ8aceuDXwbiWsGBCppcXTGDz6iXnFB4p2aQCVsA7tEkb915dNARwnFM8Zf3CbhKpSrC6RMvpPLye?cluster=devnet)
+- `reconcile_product`: [5KNZD3DmGpiuJytqxxfQB5uo9czDVWV8Y3hPAi9SWnVbuqr8rcYS9GqiYfPcviCr2ejaxJJcCaVVHcgemF3M97JR](https://explorer.solana.com/tx/5KNZD3DmGpiuJytqxxfQB5uo9czDVWV8Y3hPAi9SWnVbuqr8rcYS9GqiYfPcviCr2ejaxJJcCaVVHcgemF3M97JR?cluster=devnet)
+- `begin_heartbeat`: [49D7EhWDwaWBnAHiw5vWVVFhJTMgCBQMeYh88LHMYQ8YPzSoRFrVT7wVLfApbDT5hZxe4n89r4QYYo7kXmC9UoP4](https://explorer.solana.com/tx/49D7EhWDwaWBnAHiw5vWVVFhJTMgCBQMeYh88LHMYQ8YPzSoRFrVT7wVLfApbDT5hZxe4n89r4QYYo7kXmC9UoP4?cluster=devnet)
+- `settle_claims`: [5pJzbJEzCQF553XDF8gZbeY2zyxoHCrtMKFAPra8rSNQRNA5tNFpYAyj5Qbdwnw2gxshjbYWNQTso8B16dJaoPet](https://explorer.solana.com/tx/5pJzbJEzCQF553XDF8gZbeY2zyxoHCrtMKFAPra8rSNQRNA5tNFpYAyj5Qbdwnw2gxshjbYWNQTso8B16dJaoPet?cluster=devnet)
+- `finalize_heartbeat`: [3WydkoKuJ4xagSJbLz62JgRV7dfr9CxnQovrntJ8veuYEX4Yppg3ufcQHLJJ5FyfcpYjR9jut6aU1sHEbjZ2LKgh](https://explorer.solana.com/tx/3WydkoKuJ4xagSJbLz62JgRV7dfr9CxnQovrntJ8veuYEX4Yppg3ufcQHLJJ5FyfcpYjR9jut6aU1sHEbjZ2LKgh?cluster=devnet)
+
 ## Example accounts
 
 | name | role | trading account | trader wallet |
 |---|---|---|---|
 | A1 | honest challenge: passes phase 1 and phase 2, the pass is finalized after the delay and the payout is paid | [`A3ncHBKQRrRNKVaeH9WuhMmwZ22BNoKyeCFsxK6ZwpvU`](https://explorer.solana.com/address/A3ncHBKQRrRNKVaeH9WuhMmwZ22BNoKyeCFsxK6ZwpvU?cluster=devnet) | [`7urBRSkXz6jAoz7j4QnVjgWWVLUxV6nzjZxNEWhxkLeF`](https://explorer.solana.com/address/7urBRSkXz6jAoz7j4QnVjgWWVLUxV6nzjZxNEWhxkLeF?cluster=devnet) |
+| A3 | rehearsal account | [`27Sq2SyLcKzfS6h44KFnuyrBKzbJU6PkvuguLqDYXdhp`](https://explorer.solana.com/address/27Sq2SyLcKzfS6h44KFnuyrBKzbJU6PkvuguLqDYXdhp?cluster=devnet) | [`7urBRSkXz6jAoz7j4QnVjgWWVLUxV6nzjZxNEWhxkLeF`](https://explorer.solana.com/address/7urBRSkXz6jAoz7j4QnVjgWWVLUxV6nzjZxNEWhxkLeF?cluster=devnet) |
 | B1 | fails the static floor in phase 1; reset (ladder step 1) opens B2 | [`cNZUjvHMLoMacyyDjXSMvg5m8ZoEhvuPy8r3bRnNdze`](https://explorer.solana.com/address/cNZUjvHMLoMacyyDjXSMvg5m8ZoEhvuPy8r3bRnNdze?cluster=devnet) | [`748HMeryS2sPS91vE5QNwfFNxWp8X7aHd1EK9w5sqjPB`](https://explorer.solana.com/address/748HMeryS2sPS91vE5QNwfFNxWp8X7aHd1EK9w5sqjPB?cluster=devnet) |
 | B2 | passes phase 1, fails in phase 2; reset (ladder step 2) opens B3 | [`bJ6Dd7RoBcNAt8LBh3JsJV8iuBSAMTV8GUW9YvuACwh`](https://explorer.solana.com/address/bJ6Dd7RoBcNAt8LBh3JsJV8iuBSAMTV8GUW9YvuACwh?cluster=devnet) | [`748HMeryS2sPS91vE5QNwfFNxWp8X7aHd1EK9w5sqjPB`](https://explorer.solana.com/address/748HMeryS2sPS91vE5QNwfFNxWp8X7aHd1EK9w5sqjPB?cluster=devnet) |
 | B3 | the account opened by the second reset, in phase 2 | [`3EVjgKZzirtGWTYJxZcqx97z4NNTjEhLBpjKjgiQhZHn`](https://explorer.solana.com/address/3EVjgKZzirtGWTYJxZcqx97z4NNTjEhLBpjKjgiQhZHn?cluster=devnet) | [`748HMeryS2sPS91vE5QNwfFNxWp8X7aHd1EK9w5sqjPB`](https://explorer.solana.com/address/748HMeryS2sPS91vE5QNwfFNxWp8X7aHd1EK9w5sqjPB?cluster=devnet) |
@@ -114,6 +134,7 @@ The core vault holds a product registry; one product is registered: lev trading 
 
 ## One example transaction per instruction
 
+- `begin_heartbeat`: [49D7EhWDwaWBnAHiw5vWVVFhJTMgCBQMeYh88LHMYQ8YPzSoRFrVT7wVLfApbDT5hZxe4n89r4QYYo7kXmC9UoP4](https://explorer.solana.com/tx/49D7EhWDwaWBnAHiw5vWVVFhJTMgCBQMeYh88LHMYQ8YPzSoRFrVT7wVLfApbDT5hZxe4n89r4QYYo7kXmC9UoP4?cluster=devnet)
 - `confirm_pass`: [U7H8c65YTkgjhMYfkd1AB7bCfCmD7m2jC7Se2pXEPQ18vCghYDZUczLKZvRJQfPuKvKTJZ45YrZ2wSoYGzR8Rvk](https://explorer.solana.com/tx/U7H8c65YTkgjhMYfkd1AB7bCfCmD7m2jC7Se2pXEPQ18vCghYDZUczLKZvRJQfPuKvKTJZ45YrZ2wSoYGzR8Rvk?cluster=devnet)
 - `create_ata`: [21R4pY5KLPwyCemZ9mM8cYfGf1E8ProtUPqYnDM6pbnsn1Z2hHqhK66vKuUMMmdAhmZRsJikwWpW37jPcbaY3Zp8](https://explorer.solana.com/tx/21R4pY5KLPwyCemZ9mM8cYfGf1E8ProtUPqYnDM6pbnsn1Z2hHqhK66vKuUMMmdAhmZRsJikwWpW37jPcbaY3Zp8?cluster=devnet)
 - `create_market`: [fxEZLqUCF3fQEjgsjKveHBkNzcjATxHWQDGSPaLBnKRxV5J8Mns65ymc9VHUs3FsSMNFzeBdghs62MrpeEokvvZ](https://explorer.solana.com/tx/fxEZLqUCF3fQEjgsjKveHBkNzcjATxHWQDGSPaLBnKRxV5J8Mns65ymc9VHUs3FsSMNFzeBdghs62MrpeEokvvZ?cluster=devnet)
@@ -121,16 +142,20 @@ The core vault holds a product registry; one product is registered: lev trading 
 - `create_ruleset`: [4HiJDGr1EHG5Vcjkxo22tAhWjsRgwtWvbXTevBbirgYQDRYiS821LpECwUkEHEBV5oQug9PvxGfajNwxHPq4bZiz](https://explorer.solana.com/tx/4HiJDGr1EHG5Vcjkxo22tAhWjsRgwtWvbXTevBbirgYQDRYiS821LpECwUkEHEBV5oQug9PvxGfajNwxHPq4bZiz?cluster=devnet)
 - `distribute`: [2gM9fdB99s5p6tUdyUfwcuTCiv4fr9zNVh7mbdTNbW4EAmS5HCk3yr3224pwLSk6bD9B6bGcYgPtZj7amo38vHwJ](https://explorer.solana.com/tx/2gM9fdB99s5p6tUdyUfwcuTCiv4fr9zNVh7mbdTNbW4EAmS5HCk3yr3224pwLSk6bD9B6bGcYgPtZj7amo38vHwJ?cluster=devnet)
 - `fail_for_violation`: [4cKcop1TEBYyJp8h9o8p1k7kTZKdX2wH1NGVw66hu2ruVazvvtvPtBk9n9BCfUHv8ThXoDmazjgXMDzY1u1SRwK7](https://explorer.solana.com/tx/4cKcop1TEBYyJp8h9o8p1k7kTZKdX2wH1NGVw66hu2ruVazvvtvPtBk9n9BCfUHv8ThXoDmazjgXMDzY1u1SRwK7?cluster=devnet)
+- `finalize_heartbeat`: [3WydkoKuJ4xagSJbLz62JgRV7dfr9CxnQovrntJ8veuYEX4Yppg3ufcQHLJJ5FyfcpYjR9jut6aU1sHEbjZ2LKgh](https://explorer.solana.com/tx/3WydkoKuJ4xagSJbLz62JgRV7dfr9CxnQovrntJ8veuYEX4Yppg3ufcQHLJJ5FyfcpYjR9jut6aU1sHEbjZ2LKgh?cluster=devnet)
+- `finalize_pass`: [PhXjSTyGCZfQ8aceuDXwbiWsGBCppcXTGDz6iXnFB4p2aQCVsA7tEkb915dNARwnFM8Zf3CbhKpSrC6RMvpPLye](https://explorer.solana.com/tx/PhXjSTyGCZfQ8aceuDXwbiWsGBCppcXTGDz6iXnFB4p2aQCVsA7tEkb915dNARwnFM8Zf3CbhKpSrC6RMvpPLye?cluster=devnet)
 - `hold_account`: [33FTxr2LhEjxjRCKGuDkhSKLq7pFhAZ4cjqPivaKjBaXXdS6WqRrboEnfRWJyWC6HGWgTfNdFiEknk3NdEFGpicB](https://explorer.solana.com/tx/33FTxr2LhEjxjRCKGuDkhSKLq7pFhAZ4cjqPivaKjBaXXdS6WqRrboEnfRWJyWC6HGWgTfNdFiEknk3NdEFGpicB?cluster=devnet)
 - `init_config`: [4V33t4BcFXbyPcfBKVsGiPSjdRCVN4ZUeLh9HM74vANnqYmvjGNc7rTCoiNDrRVJrt54wJmDYnmxSizatULFXv4o](https://explorer.solana.com/tx/4V33t4BcFXbyPcfBKVsGiPSjdRCVN4ZUeLh9HM74vANnqYmvjGNc7rTCoiNDrRVJrt54wJmDYnmxSizatULFXv4o?cluster=devnet)
 - `init_vault`: [5jx6RA9vai51DuACgQwHjdLe1U1JsYNQb7rDEw99fbtZCk8bBfKSn85HRb2QmY9MgtcrREeGiXma3hpkUvD8w9k4](https://explorer.solana.com/tx/5jx6RA9vai51DuACgQwHjdLe1U1JsYNQb7rDEw99fbtZCk8bBfKSn85HRb2QmY9MgtcrREeGiXma3hpkUvD8w9k4?cluster=devnet)
 - `mint_to`: [5sDsaCyJcVqcrFJkDx3U7BeF9BLK8u3xLYUvQP8J9Lk5fW25Z1WGR5Re33NEfYtKCjzNb22jjvmebuyQT3kzxU44](https://explorer.solana.com/tx/5sDsaCyJcVqcrFJkDx3U7BeF9BLK8u3xLYUvQP8J9Lk5fW25Z1WGR5Re33NEfYtKCjzNb22jjvmebuyQT3kzxU44?cluster=devnet)
 - `open_account`: [5FntrpmrjQD3KKrcm8Y9d46ciYzHgjDSph8Gw4bJeGWAS3dgX971B9W2UqwFEm7xfQ7yCkwKxzDzYNM6UJD4zeiv](https://explorer.solana.com/tx/5FntrpmrjQD3KKrcm8Y9d46ciYzHgjDSph8Gw4bJeGWAS3dgX971B9W2UqwFEm7xfQ7yCkwKxzDzYNM6UJD4zeiv?cluster=devnet)
 - `post_journal`: [4uTUUubVf3Snh6FZqwDM7KRAXTxkAdk45oGRp7D2CFVkvySDz21ikqGcPWRY9fDVJbn21xpHUeKPVPFKz961e5qh](https://explorer.solana.com/tx/4uTUUubVf3Snh6FZqwDM7KRAXTxkAdk45oGRp7D2CFVkvySDz21ikqGcPWRY9fDVJbn21xpHUeKPVPFKz961e5qh?cluster=devnet)
+- `reconcile_product`: [5KNZD3DmGpiuJytqxxfQB5uo9czDVWV8Y3hPAi9SWnVbuqr8rcYS9GqiYfPcviCr2ejaxJJcCaVVHcgemF3M97JR](https://explorer.solana.com/tx/5KNZD3DmGpiuJytqxxfQB5uo9czDVWV8Y3hPAi9SWnVbuqr8rcYS9GqiYfPcviCr2ejaxJJcCaVVHcgemF3M97JR?cluster=devnet)
 - `register_product`: [3EPzcB7CBTEMeTFkTWGfrN1vkDfX1LntnPn8y5nNEeLdtNrDniKkDYaULNrGpRbQtmD2buMuNBnphtd8kEZ7wCyz](https://explorer.solana.com/tx/3EPzcB7CBTEMeTFkTWGfrN1vkDfX1LntnPn8y5nNEeLdtNrDniKkDYaULNrGpRbQtmD2buMuNBnphtd8kEZ7wCyz?cluster=devnet)
 - `report_fail`: [5Peyqaqws8tP85guVrsBQyini44Mu3tn6pS2YHwH6DasWgYQQyaRfFges8iy5uXqobYmMtis8SNKYkfAB8Njfken](https://explorer.solana.com/tx/5Peyqaqws8tP85guVrsBQyini44Mu3tn6pS2YHwH6DasWgYQQyaRfFges8iy5uXqobYmMtis8SNKYkfAB8Njfken?cluster=devnet)
 - `request_advance`: [2s18LLMijwb7eaQHnT4j6iXf8gzDczowLgBFiPvhJ6tsNCMzQ3i7FC7dx2cXTYUALdvDdiE47NUEr9ErgZLtpdY7](https://explorer.solana.com/tx/2s18LLMijwb7eaQHnT4j6iXf8gzDczowLgBFiPvhJ6tsNCMzQ3i7FC7dx2cXTYUALdvDdiE47NUEr9ErgZLtpdY7?cluster=devnet)
 - `reset_account`: [5U6ggm114cdRDNZ9CCEHgEpw7RQAhoakW3J7BJUL6FwioZfSpbYz8tcuZ9WC3WNYeXNe6JqxGXHAeZZtVgPk3rfC](https://explorer.solana.com/tx/5U6ggm114cdRDNZ9CCEHgEpw7RQAhoakW3J7BJUL6FwioZfSpbYz8tcuZ9WC3WNYeXNe6JqxGXHAeZZtVgPk3rfC?cluster=devnet)
+- `settle_claims`: [5pJzbJEzCQF553XDF8gZbeY2zyxoHCrtMKFAPra8rSNQRNA5tNFpYAyj5Qbdwnw2gxshjbYWNQTso8B16dJaoPet](https://explorer.solana.com/tx/5pJzbJEzCQF553XDF8gZbeY2zyxoHCrtMKFAPra8rSNQRNA5tNFpYAyj5Qbdwnw2gxshjbYWNQTso8B16dJaoPet?cluster=devnet)
 - `touch_activity`: [36XAYJGeFpmRpjeU4Lbhw49wbiUBJ52b7ZQHCBJizB4hgVeoo8VWFR6CJkxiuDFKN5TUzGuuDSr5E28MQT8g24xv](https://explorer.solana.com/tx/36XAYJGeFpmRpjeU4Lbhw49wbiUBJ52b7ZQHCBJizB4hgVeoo8VWFR6CJkxiuDFKN5TUzGuuDSr5E28MQT8g24xv?cluster=devnet)
 - `unban_wallet`: [N1KSoTZqJXBfSpTd3L5EVhfg1EWvy4THnvqLQbX9ecEw6Mm3pmCDMeEtFoFtmAZZUBwWQDSMr1i1SB6XRXohYuB](https://explorer.solana.com/tx/N1KSoTZqJXBfSpTd3L5EVhfg1EWvy4THnvqLQbX9ecEw6Mm3pmCDMeEtFoFtmAZZUBwWQDSMr1i1SB6XRXohYuB?cluster=devnet)
 - `veto_pass`: [Rn8dUgJUzJQuwvkKcYVVcGe6T9QBXZ9psz9LhPMZmhzWuNwamRSB1ZqFQUe6Asq9iqGRRgnFzbP8jBdutR97PN1](https://explorer.solana.com/tx/Rn8dUgJUzJQuwvkKcYVVcGe6T9QBXZ9psz9LhPMZmhzWuNwamRSB1ZqFQUe6Asq9iqGRRgnFzbP8jBdutR97PN1?cluster=devnet)

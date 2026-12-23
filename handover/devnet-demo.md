@@ -47,26 +47,31 @@ The account met the phase-2 target and the pass is confirmed; the program now ho
 
 After the pass delay the program started the funded phase and the vault queued a payout claim for the trader; the claim account is owned by the vault.
 
-*not yet: it exists after day 2, from 2026-11-01 12:20:34 UTC (unix second 1793535634); run `run` again then*
-
+- finalize_pass A1: [PhXjSTyGCZfQ8aceuDXwbiWsGBCppcXTGDz6iXnFB4p2aQCVsA7tEkb915dNARwnFM8Zf3CbhKpSrC6RMvpPLye](https://explorer.solana.com/tx/PhXjSTyGCZfQ8aceuDXwbiWsGBCppcXTGDz6iXnFB4p2aQCVsA7tEkb915dNARwnFM8Zf3CbhKpSrC6RMvpPLye?cluster=devnet)
 - A1 trading account: [A3ncHBKQRrRNKVaeH9WuhMmwZ22BNoKyeCFsxK6ZwpvU](https://explorer.solana.com/address/A3ncHBKQRrRNKVaeH9WuhMmwZ22BNoKyeCFsxK6ZwpvU?cluster=devnet)
 - A1 trader wallet: [7urBRSkXz6jAoz7j4QnVjgWWVLUxV6nzjZxNEWhxkLeF](https://explorer.solana.com/address/7urBRSkXz6jAoz7j4QnVjgWWVLUxV6nzjZxNEWhxkLeF?cluster=devnet)
+- payout claim: [71ufTEdhUJ8j7HUuyKvLSFWgtxPiL55vX7GsjYuYjCpW](https://explorer.solana.com/address/71ufTEdhUJ8j7HUuyKvLSFWgtxPiL55vX7GsjYuYjCpW?cluster=devnet)
 
 ## 6. The heartbeat and the settlement
 
 Anyone can run the vault's heartbeat: it reconciled the vault's books with the trading program's tally, froze the pool balances, paid the claim to the trader's token account and closed the cycle.
 
-*not yet: it exists after day 2, from 2026-11-01 12:20:34 UTC (unix second 1793535634) and the payout step; run `run` again then*
-
+- reconcile_product: [5KNZD3DmGpiuJytqxxfQB5uo9czDVWV8Y3hPAi9SWnVbuqr8rcYS9GqiYfPcviCr2ejaxJJcCaVVHcgemF3M97JR](https://explorer.solana.com/tx/5KNZD3DmGpiuJytqxxfQB5uo9czDVWV8Y3hPAi9SWnVbuqr8rcYS9GqiYfPcviCr2ejaxJJcCaVVHcgemF3M97JR?cluster=devnet)
+- begin_heartbeat: [49D7EhWDwaWBnAHiw5vWVVFhJTMgCBQMeYh88LHMYQ8YPzSoRFrVT7wVLfApbDT5hZxe4n89r4QYYo7kXmC9UoP4](https://explorer.solana.com/tx/49D7EhWDwaWBnAHiw5vWVVFhJTMgCBQMeYh88LHMYQ8YPzSoRFrVT7wVLfApbDT5hZxe4n89r4QYYo7kXmC9UoP4?cluster=devnet)
+- settle_claims A1 batch 1: [5pJzbJEzCQF553XDF8gZbeY2zyxoHCrtMKFAPra8rSNQRNA5tNFpYAyj5Qbdwnw2gxshjbYWNQTso8B16dJaoPet](https://explorer.solana.com/tx/5pJzbJEzCQF553XDF8gZbeY2zyxoHCrtMKFAPra8rSNQRNA5tNFpYAyj5Qbdwnw2gxshjbYWNQTso8B16dJaoPet?cluster=devnet)
+- finalize_heartbeat: [3WydkoKuJ4xagSJbLz62JgRV7dfr9CxnQovrntJ8veuYEX4Yppg3ufcQHLJJ5FyfcpYjR9jut6aU1sHEbjZ2LKgh](https://explorer.solana.com/tx/3WydkoKuJ4xagSJbLz62JgRV7dfr9CxnQovrntJ8veuYEX4Yppg3ufcQHLJJ5FyfcpYjR9jut6aU1sHEbjZ2LKgh?cluster=devnet)
 - A1 trading account: [A3ncHBKQRrRNKVaeH9WuhMmwZ22BNoKyeCFsxK6ZwpvU](https://explorer.solana.com/address/A3ncHBKQRrRNKVaeH9WuhMmwZ22BNoKyeCFsxK6ZwpvU?cluster=devnet)
 - A1 trader wallet: [7urBRSkXz6jAoz7j4QnVjgWWVLUxV6nzjZxNEWhxkLeF](https://explorer.solana.com/address/7urBRSkXz6jAoz7j4QnVjgWWVLUxV6nzjZxNEWhxkLeF?cluster=devnet)
+- payout claim: [71ufTEdhUJ8j7HUuyKvLSFWgtxPiL55vX7GsjYuYjCpW](https://explorer.solana.com/address/71ufTEdhUJ8j7HUuyKvLSFWgtxPiL55vX7GsjYuYjCpW?cluster=devnet)
 - payout pool: [UjqJZRCALei1whzfLJbX3J5p22hRyYrVF7v3xNPiKPi](https://explorer.solana.com/address/UjqJZRCALei1whzfLJbX3J5p22hRyYrVF7v3xNPiKPi?cluster=devnet)
 
 ## 7. The trader's balance before and after
 
-The payout landed in the trader's own token account: the balance rose by the paid amount (the claim, paid in full when the pool covers the queue).
+The payout landed in the trader's own token account: the balance rose by 200.000000 USDC (the claim, paid in full when the pool covers the queue).
 
-*not yet: after the payout step*
-
+- settle_claims A1 batch 1: [5pJzbJEzCQF553XDF8gZbeY2zyxoHCrtMKFAPra8rSNQRNA5tNFpYAyj5Qbdwnw2gxshjbYWNQTso8B16dJaoPet](https://explorer.solana.com/tx/5pJzbJEzCQF553XDF8gZbeY2zyxoHCrtMKFAPra8rSNQRNA5tNFpYAyj5Qbdwnw2gxshjbYWNQTso8B16dJaoPet?cluster=devnet)
 - A1 trading account: [A3ncHBKQRrRNKVaeH9WuhMmwZ22BNoKyeCFsxK6ZwpvU](https://explorer.solana.com/address/A3ncHBKQRrRNKVaeH9WuhMmwZ22BNoKyeCFsxK6ZwpvU?cluster=devnet)
 - A1 trader wallet: [7urBRSkXz6jAoz7j4QnVjgWWVLUxV6nzjZxNEWhxkLeF](https://explorer.solana.com/address/7urBRSkXz6jAoz7j4QnVjgWWVLUxV6nzjZxNEWhxkLeF?cluster=devnet)
+- trader USDC token account: [2VTVHhX2HobDML2L49oqSkkVS8RiL21c87TitsmLH7j2](https://explorer.solana.com/address/2VTVHhX2HobDML2L49oqSkkVS8RiL21c87TitsmLH7j2?cluster=devnet)
+
+**trader token balance before 99933.736000 USDC -> after 100133.736000 USDC**

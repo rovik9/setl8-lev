@@ -7,9 +7,9 @@
     "vault_admin_rov": "2hdsCzasnWDo96STaZYNWaFUoHWt5qLQGrMTwGqU5HtH",
     "vault_admin_sl8": "HiB78C1x7TMsHzkAzvxwaVGvkFCPFdxy4WzcV2NmE9i2"
   },
+  "build_recipe": "git checkout <lev_commit>; export RUSTUP_TOOLCHAIN=stable; scripts/build-test-so.sh  # prints the localnet sha256 43fdd9356c774ea343686e5f6bf781b998a01670664c2af6b8233bf97f22bc1b ; scripts/devnet-rehearsal.sh --cluster devnet build  # scratch builds of the vault (vault_commit) and of the lev program with throwaway ids and admin keys: prints the same localnet hash for the scratch build without swaps, then the sha256 and size of the two deployed .so files",
   "cluster": "devnet",
   "evaluator": {
-    "key_file_path_for_local_devnet_use": "~/.setl8-devnet-lev/evaluator.json",
     "public_key": "9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7"
   },
   "example_accounts": [
@@ -21,6 +21,17 @@
       "name": "A1",
       "phase_at_open": 1,
       "role": "honest challenge: passes phase 1 and phase 2, the pass is finalized after the delay and the payout is paid",
+      "tier": 0,
+      "trader": "7urBRSkXz6jAoz7j4QnVjgWWVLUxV6nzjZxNEWhxkLeF"
+    },
+    {
+      "address": "27Sq2SyLcKzfS6h44KFnuyrBKzbJU6PkvuguLqDYXdhp",
+      "challenge_id": 1,
+      "created_at": 1793621892,
+      "mock_price_proofs": false,
+      "name": "A3",
+      "phase_at_open": 3,
+      "role": "rehearsal account",
       "tier": 0,
       "trader": "7urBRSkXz6jAoz7j4QnVjgWWVLUxV6nzjZxNEWhxkLeF"
     },
@@ -169,6 +180,7 @@
     }
   ],
   "example_signatures": {
+    "begin_heartbeat": "49D7EhWDwaWBnAHiw5vWVVFhJTMgCBQMeYh88LHMYQ8YPzSoRFrVT7wVLfApbDT5hZxe4n89r4QYYo7kXmC9UoP4",
     "confirm_pass": "U7H8c65YTkgjhMYfkd1AB7bCfCmD7m2jC7Se2pXEPQ18vCghYDZUczLKZvRJQfPuKvKTJZ45YrZ2wSoYGzR8Rvk",
     "create_ata": "21R4pY5KLPwyCemZ9mM8cYfGf1E8ProtUPqYnDM6pbnsn1Z2hHqhK66vKuUMMmdAhmZRsJikwWpW37jPcbaY3Zp8",
     "create_market": "fxEZLqUCF3fQEjgsjKveHBkNzcjATxHWQDGSPaLBnKRxV5J8Mns65ymc9VHUs3FsSMNFzeBdghs62MrpeEokvvZ",
@@ -176,23 +188,32 @@
     "create_ruleset": "4HiJDGr1EHG5Vcjkxo22tAhWjsRgwtWvbXTevBbirgYQDRYiS821LpECwUkEHEBV5oQug9PvxGfajNwxHPq4bZiz",
     "distribute": "2gM9fdB99s5p6tUdyUfwcuTCiv4fr9zNVh7mbdTNbW4EAmS5HCk3yr3224pwLSk6bD9B6bGcYgPtZj7amo38vHwJ",
     "fail_for_violation": "4cKcop1TEBYyJp8h9o8p1k7kTZKdX2wH1NGVw66hu2ruVazvvtvPtBk9n9BCfUHv8ThXoDmazjgXMDzY1u1SRwK7",
+    "finalize_heartbeat": "3WydkoKuJ4xagSJbLz62JgRV7dfr9CxnQovrntJ8veuYEX4Yppg3ufcQHLJJ5FyfcpYjR9jut6aU1sHEbjZ2LKgh",
+    "finalize_pass": "PhXjSTyGCZfQ8aceuDXwbiWsGBCppcXTGDz6iXnFB4p2aQCVsA7tEkb915dNARwnFM8Zf3CbhKpSrC6RMvpPLye",
     "hold_account": "33FTxr2LhEjxjRCKGuDkhSKLq7pFhAZ4cjqPivaKjBaXXdS6WqRrboEnfRWJyWC6HGWgTfNdFiEknk3NdEFGpicB",
     "init_config": "4V33t4BcFXbyPcfBKVsGiPSjdRCVN4ZUeLh9HM74vANnqYmvjGNc7rTCoiNDrRVJrt54wJmDYnmxSizatULFXv4o",
     "init_vault": "5jx6RA9vai51DuACgQwHjdLe1U1JsYNQb7rDEw99fbtZCk8bBfKSn85HRb2QmY9MgtcrREeGiXma3hpkUvD8w9k4",
     "mint_to": "5sDsaCyJcVqcrFJkDx3U7BeF9BLK8u3xLYUvQP8J9Lk5fW25Z1WGR5Re33NEfYtKCjzNb22jjvmebuyQT3kzxU44",
     "open_account": "5FntrpmrjQD3KKrcm8Y9d46ciYzHgjDSph8Gw4bJeGWAS3dgX971B9W2UqwFEm7xfQ7yCkwKxzDzYNM6UJD4zeiv",
     "post_journal": "4uTUUubVf3Snh6FZqwDM7KRAXTxkAdk45oGRp7D2CFVkvySDz21ikqGcPWRY9fDVJbn21xpHUeKPVPFKz961e5qh",
+    "reconcile_product": "5KNZD3DmGpiuJytqxxfQB5uo9czDVWV8Y3hPAi9SWnVbuqr8rcYS9GqiYfPcviCr2ejaxJJcCaVVHcgemF3M97JR",
     "register_product": "3EPzcB7CBTEMeTFkTWGfrN1vkDfX1LntnPn8y5nNEeLdtNrDniKkDYaULNrGpRbQtmD2buMuNBnphtd8kEZ7wCyz",
     "report_fail": "5Peyqaqws8tP85guVrsBQyini44Mu3tn6pS2YHwH6DasWgYQQyaRfFges8iy5uXqobYmMtis8SNKYkfAB8Njfken",
     "request_advance": "2s18LLMijwb7eaQHnT4j6iXf8gzDczowLgBFiPvhJ6tsNCMzQ3i7FC7dx2cXTYUALdvDdiE47NUEr9ErgZLtpdY7",
     "reset_account": "5U6ggm114cdRDNZ9CCEHgEpw7RQAhoakW3J7BJUL6FwioZfSpbYz8tcuZ9WC3WNYeXNe6JqxGXHAeZZtVgPk3rfC",
+    "settle_claims": "5pJzbJEzCQF553XDF8gZbeY2zyxoHCrtMKFAPra8rSNQRNA5tNFpYAyj5Qbdwnw2gxshjbYWNQTso8B16dJaoPet",
     "touch_activity": "36XAYJGeFpmRpjeU4Lbhw49wbiUBJ52b7ZQHCBJizB4hgVeoo8VWFR6CJkxiuDFKN5TUzGuuDSr5E28MQT8g24xv",
     "unban_wallet": "N1KSoTZqJXBfSpTd3L5EVhfg1EWvy4THnvqLQbX9ecEw6Mm3pmCDMeEtFoFtmAZZUBwWQDSMr1i1SB6XRXohYuB",
     "veto_pass": "Rn8dUgJUzJQuwvkKcYVVcGe6T9QBXZ9psz9LhPMZmhzWuNwamRSB1ZqFQUe6Asq9iqGRRgnFzbP8jBdutR97PN1"
   },
   "fee_wallet": "98j1TXdxt77vsDVcLmABWyMP2bWXVoYqRg85nGVGvcth",
   "format": "setl8-lev-trading-devnet-deployment",
+  "generated_at": "2026-11-02T12:25:35Z",
   "genesis_hash": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+  "git": {
+    "lev_commit": "19c677c936050acc3236d0c4c6c822ad91dad7be",
+    "vault_commit": "4ca958c7b958a3de2e07cc9060cf3a4a93060396"
+  },
   "lev": {
     "challenge_fee_bps": 40,
     "config": "BySmg4NH3BJfBgZcPFSGJP3acRmqySGE2LvNk8GUF8xn",
@@ -390,12 +411,33 @@
     ]
   },
   "lookup_table": null,
-  "note": "The vault is the core vault with a product registry; one product is registered: lev trading. The admin keys of this deployment are throwaway keys of a rehearsal and must never be reused anywhere.",
+  "note": "The vault with a product registry, one product registered: lev trading. The admin keys of this deployment are throwaway keys of a rehearsal and must never be reused anywhere.",
   "payout": {
-    "claim": null,
-    "pool_funding": null,
-    "trader_balance_after_micro_usdc": null,
-    "trader_balance_before_micro_usdc": null
+    "claim": "71ufTEdhUJ8j7HUuyKvLSFWgtxPiL55vX7GsjYuYjCpW",
+    "claim_amount_micro_usdc": "200000000",
+    "claim_detail": {
+      "address": "71ufTEdhUJ8j7HUuyKvLSFWgtxPiL55vX7GsjYuYjCpW",
+      "amount_micro_usdc": "200000000",
+      "paid_micro_usdc": "200000000",
+      "status": "closed: paid in full"
+    },
+    "claim_status": "closed: paid in full",
+    "pool_funding": "test liquidity deposited into the payout pool at setup (test USDC minted by the test mint authority), plus the challenge fee splits; no further deposit was needed for the payout",
+    "pool_funding_detail": {
+      "added_for_the_payout_micro_usdc": "0",
+      "method": "setup liquidity (mint into the payout pool) plus challenge fee splits",
+      "pool_available_at_begin_heartbeat_micro_usdc": "50299325000",
+      "setup_liquidity_micro_usdc": "50000000000"
+    },
+    "signatures": {
+      "begin_heartbeat": "49D7EhWDwaWBnAHiw5vWVVFhJTMgCBQMeYh88LHMYQ8YPzSoRFrVT7wVLfApbDT5hZxe4n89r4QYYo7kXmC9UoP4",
+      "finalize_heartbeat": "3WydkoKuJ4xagSJbLz62JgRV7dfr9CxnQovrntJ8veuYEX4Yppg3ufcQHLJJ5FyfcpYjR9jut6aU1sHEbjZ2LKgh",
+      "finalize_pass": "PhXjSTyGCZfQ8aceuDXwbiWsGBCppcXTGDz6iXnFB4p2aQCVsA7tEkb915dNARwnFM8Zf3CbhKpSrC6RMvpPLye",
+      "reconcile_product": "5KNZD3DmGpiuJytqxxfQB5uo9czDVWV8Y3hPAi9SWnVbuqr8rcYS9GqiYfPcviCr2ejaxJJcCaVVHcgemF3M97JR",
+      "settle_claims": "5pJzbJEzCQF553XDF8gZbeY2zyxoHCrtMKFAPra8rSNQRNA5tNFpYAyj5Qbdwnw2gxshjbYWNQTso8B16dJaoPet"
+    },
+    "trader_balance_after_micro_usdc": "100133736000",
+    "trader_balance_before_micro_usdc": "99933736000"
   },
   "programs": {
     "lev": {
@@ -412,6 +454,7 @@
       "source_commit": "4ca958c"
     }
   },
+  "slot": 517854253,
   "test_mints": {
     "decimals": 6,
     "mint_authority": "98j1TXdxt77vsDVcLmABWyMP2bWXVoYqRg85nGVGvcth",
