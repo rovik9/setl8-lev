@@ -150,6 +150,33 @@ stored account with the evaluator after every post). The programs are untouched.
 `GET /tx/open-account?trader=&tier=` · `GET /tx/request-advance?trader=&challenge_id=` · `POST /faucet {trader}` ·
 `POST /order {trader, challenge_id, nonce, order (48 bytes hex), sig (64 bytes hex)}` · `POST /pass` · `POST /finalize` · `POST /settle`.
 
+Added on branch `app-host` (17 Nov) for the browser apps (web on 3100, terminal on 3102); journey3.mjs checks each one
+(`handover/live-host-selftest-3.txt`, 31 of 31), unit tests in `serve.rs`:
+
+- **CORS**: `SETL8_LIVE_ORIGINS` (comma separated; default `http://127.0.0.1:3100,http://127.0.0.1:3102,http://localhost:3100,http://localhost:3102`;
+  `*` is ignored). A listed `Origin` gets `Access-Control-Allow-Origin: <that origin>`, `Vary: Origin`, methods `GET, POST, OPTIONS`,
+  header `content-type`, max-age 600; its preflight answers 204. Any other origin gets no CORS header (its preflight 403). A request
+  with no `Origin` (the built-in page, curl, the journeys) is served exactly as before.
+- **`GET /candles?market=<id>&interval=1m|5m|15m|1h|4h|1d`** → `{"market":0,"symbol":"BTC","interval":"1m","candles":[{"time":1794893340,"open":64945.47,"high":64946.01,"low":64924.55,"close":64927.89},...]}`
+  oldest first, up to 300; `time` = candle open, unix seconds; prices are JSON numbers (display only, never fed to the evaluator).
+  Source 2 → GMX `/prices/candles?tokenSymbol=&period=&limit=300`; source 4 → Hyperliquid `candleSnapshot` (coin `xyz:...`). Cached 5 s per
+  (market, interval); a venue failure returns the last cached answer, else 502. Stub mode: 300 deterministic candles ending at the stub
+  price (no outbound call). Unknown market or interval → 400.
+- **`GET /trades?trader=&challenge_id=`** → `{"account":..,"trades":[{"id":"<batch first seq>-<event index>","market":0,"symbol":"BTC","side":"long|short","qty":100000,"entry_e12":"..","exit_e12":"..","pnl_micro":237976,"credited_micro":237976,"fees_micro":..,"quick":false,"reason":"Manual|StopLoss|TakeProfit|Flip|Breach|Fail","opened_at":..,"closed_at":..,"phase":1,"intent_id":2}],"summary":{"closed":1,"wins":1,"losses":0,"credited_micro":..,"fees_micro":..}}`.
+  One entry per journal `Close` event of the account's drained batches, oldest first. `pnl_micro` is the price P&L of the closed
+  quantity, `credited_micro` what the balance received (half of a profit for a quick trade, closed within 45 s), `fees_micro` the
+  commissions and holding fees charged on that market while the position was open plus the commission of the close; `opened_at` is
+  the position's timer start. The balance change of an account equals the sum of `credited_micro` minus `summary.fees_micro`.
+  The list is rebuilt by the log replay (each `d` entry drains the same batches again), so a restart gives the same answer; no extra
+  file. NOT available: the fill-by-fill history of a position (only its closes), and trades of an account whose log this host did not write.
+- **`POST /tx/send {"transaction_base64"}`** → `{"signature":"..","instruction":"open_account|request_advance"}`. Relays a wallet-signed
+  legacy transaction through the host's own RPC (preflight on, no wait for confirmation) so the browser needs no RPC endpoint. Accepted
+  only when every signature is present and, ignoring ComputeBudget and Lighthouse instructions, it holds exactly one instruction: this
+  program's `open_account` or `request_advance` (program id and Anchor discriminator). Anything else → 400 and nothing is sent; a refused
+  preflight → 409 with the program's message.
+- **`GET /vault`** → `{"vault_program","vault_state","currency","pools":[{"symbol":"USDC","mint","pool","balance_micro","floor_micro"},{"symbol":"USDT",..}],"open_claims_count","open_claims_total_micro","cycle_id","cycle_active","last_cycle_started_at","next_cycle_allowed_at","min_gap_secs":432000,"cluster_time","host_claims":[{"claim","trader","request_id","owed_micro"}]}`.
+  Read only. `next_cycle_allowed_at` = last cycle start + 432,000 s (the vault's 5-day minimum gap), or the cluster time when no cycle has run.
+
 ## Honest limits (say these out loud when showing it)
 
 1. Prices are real public prices from each market's launch source (GMX tickers, the Hyperliquid xyz oracle price), fetched by plain

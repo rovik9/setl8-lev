@@ -63,6 +63,17 @@ const VAULT_HEARTBEAT_TOO_EARLY: u32 = 6027;
 const VAULT_HEARTBEAT_MIN_GAP_SECS: i64 = 432_000;
 /// Largest request body the server reads.
 const MAX_BODY: usize = 65_536;
+/// Browser origins that may call this host (`SETL8_LIVE_ORIGINS`, comma separated): the web app and the trading terminal.
+const DEFAULT_ORIGINS: &str = "http://127.0.0.1:3100,http://127.0.0.1:3102,http://localhost:3100,http://localhost:3102";
+/// A candle answer is reused for this long.
+const CANDLE_CACHE_SECS: i64 = 5;
+/// Candles per answer.
+const CANDLE_LIMIT: usize = 300;
+/// The intervals `/candles` knows: (name, seconds). Both venues use the same names.
+const CANDLE_INTERVALS: [(&str, i64); 6] = [("1m", 60), ("5m", 300), ("15m", 900), ("1h", 3600), ("4h", 14_400), ("1d", 86_400)];
+/// Lighthouse (assertion-only guard instructions some wallets add to a transaction before signing): harmless, it can only make
+/// the transaction fail. `/tx/send` ignores it like the compute-budget instructions.
+const LIGHTHOUSE: Pubkey = anchor_lang::prelude::pubkey!("L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95");
 
 const UI: &str = include_str!("serve_ui.html");
 
@@ -146,6 +157,159 @@ pub fn parse_e12(s: &str) -> Option<u64> {
     (v > 0).then_some(v)
 }
 
+/// GMX `/prices/candles` (`{"candles": [[open time s, open, high, low, close], ..]}`, newest first) as ascending candles.
+pub fn gmx_candles(v: &Value) -> Vec<Value> {
+    let mut out: Vec<(i64, Value)> = v
+        .get("candles")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| {
+                    let f = |i: usize| r.get(i).and_then(Value::as_f64).filter(|x| x.is_finite() && *x > 0.0);
+                    let t = r.get(0).and_then(Value::as_i64)?;
+                    Some((t, json!({"time": t, "open": f(1)?, "high": f(2)?, "low": f(3)?, "close": f(4)?})))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by_key(|c| c.0);
+    out.dedup_by_key(|c| c.0);
+    out.into_iter().map(|c| c.1).collect()
+}
+
+/// Hyperliquid `candleSnapshot` (`[{t: open time ms, o, h, l, c: decimal strings}, ..]`) as ascending candles.
+pub fn hl_candles(v: &Value) -> Vec<Value> {
+    let mut out: Vec<(i64, Value)> = v
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| {
+                    let f = |k: &str| r.get(k).and_then(Value::as_str).and_then(|x| x.parse::<f64>().ok()).filter(|x| x.is_finite() && *x > 0.0);
+                    let t = r.get("t").and_then(Value::as_i64)? / 1000;
+                    Some((t, json!({"time": t, "open": f("o")?, "high": f("h")?, "low": f("l")?, "close": f("c")?})))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by_key(|c| c.0);
+    out.dedup_by_key(|c| c.0);
+    out.into_iter().map(|c| c.1).collect()
+}
+
+/// Stub mode: `CANDLE_LIMIT` deterministic candles of `step` seconds ending in the candle that holds `now`, whose last close is the
+/// stub price. A function of (mid, now's candle, step) only: no outbound call, no randomness.
+pub fn stub_candles(mid_e12: u64, now: i64, step: i64) -> Vec<Value> {
+    let last = now - now.rem_euclid(step);
+    let mid = mid_e12 as f64 / 1e12;
+    let level = |k: i64| {
+        // k candles before the last close: a slow wave of at most 1.5% around the stub price, exactly the price at k = 0
+        let x = k as f64;
+        mid * (1.0 + 0.010 * (x / 23.0).sin() + 0.005 * (x / 5.0).sin())
+    };
+    let n = i64::try_from(CANDLE_LIMIT).unwrap_or(300);
+    (0..n)
+        .rev()
+        .map(|k| {
+            let (open, close) = (level(k + 1), level(k));
+            let (hi, lo) = (open.max(close) * 1.0004, open.min(close) * 0.9996);
+            json!({"time": last - k * step, "open": open, "high": hi, "low": lo, "close": close})
+        })
+        .collect()
+}
+
+/// Whether `/tx/send` may relay this signed transaction: every signature present, and, apart from compute-budget (and Lighthouse
+/// assertion) instructions, exactly one instruction, which is this program's `open_account` or `request_advance`. `Ok` names it.
+pub fn relayable(tx: &Transaction, lev: &Pubkey) -> Result<&'static str, String> {
+    let n = usize::from(tx.message.header.num_required_signatures);
+    if n == 0 || tx.signatures.len() != n || tx.signatures.iter().any(|s| s.as_ref().iter().all(|b| *b == 0)) {
+        return Err("the transaction is not fully signed".into());
+    }
+    let allowed = [("open_account", ix::anchor_disc("open_account")), ("request_advance", ix::anchor_disc("request_advance"))];
+    let mut found: Option<&'static str> = None;
+    for ci in &tx.message.instructions {
+        let program = tx.message.account_keys.get(usize::from(ci.program_id_index)).ok_or("the transaction names a program that is not in its account list")?;
+        if *program == ix::COMPUTE_BUDGET || *program == LIGHTHOUSE {
+            continue;
+        }
+        if program != lev {
+            return Err(format!("this host relays only its own program's open_account and request_advance; the transaction calls {program}"));
+        }
+        let name = allowed.iter().find(|(_, d)| ci.data.starts_with(d)).map(|(n, _)| *n).ok_or("this host relays only open_account and request_advance; the transaction carries another instruction of the program")?;
+        if found.replace(name).is_some() {
+            return Err("the transaction carries more than one program instruction".into());
+        }
+    }
+    found.ok_or_else(|| "the transaction carries no open_account or request_advance instruction".to_string())
+}
+
+/// Whether `origin` is one of the allowed browser origins (exact match, no wildcard).
+pub fn origin_allowed<'a>(allowed: &'a [String], origin: Option<&str>) -> Option<&'a str> {
+    let o = origin?;
+    allowed.iter().find(|a| a.as_str() == o).map(String::as_str)
+}
+
+/// Fee bookkeeping between the batches of one account.
+#[derive(Default)]
+pub struct FeeBook {
+    /// market -> fees charged on it while its position is open (the opening commission, holding fees), not yet attached to a trade.
+    open: BTreeMap<u16, u64>,
+    /// market -> index of the trade its last `Close` made, until the next `Fill` of that market: the commission of a close is
+    /// journalled right AFTER its `Close` event, so it is added to that trade.
+    after_close: BTreeMap<u16, usize>,
+    pub total: u64,
+}
+
+/// The closed trades and the fees of one journal batch (journal events only): each `Close` becomes a trade carrying the fees
+/// charged on its market while the position was open, and the commission of the close itself.
+pub fn collect_trades(batch: &journal_types::JournalBatch, phase: u8, book: &mut FeeBook, trades: &mut Vec<Value>) {
+    for (i, e) in batch.events.iter().enumerate() {
+        match e {
+            journal_types::JournalEvent::Fill { market, .. } => {
+                book.after_close.remove(market);
+            }
+            journal_types::JournalEvent::Fee { market, amount, .. } => {
+                book.total = book.total.saturating_add(*amount);
+                match book.after_close.remove(market).and_then(|i| trades.get_mut(i)) {
+                    Some(t) => {
+                        let so_far = t.get("fees_micro").and_then(Value::as_u64).unwrap_or(0);
+                        t["fees_micro"] = json!(so_far.saturating_add(*amount));
+                    }
+                    None => *book.open.entry(*market).or_insert(0) += *amount,
+                }
+            }
+            journal_types::JournalEvent::Close { market, side, qty, entry_e12, exit_e12, time, timer_start, pnl, quick, credited, reason, intent_id, .. } => {
+                let fees = book.open.remove(market).unwrap_or(0);
+                book.after_close.insert(*market, trades.len());
+                // the side of the POSITION that was closed
+                let named = format!("{side:?}").to_ascii_lowercase();
+                let long = match named.as_str() {
+                    "long" | "buy" => true,
+                    "short" | "sell" => false,
+                    _ => (exit_e12 >= entry_e12) == (*pnl >= 0),
+                };
+                trades.push(json!({
+                    "id": format!("{}-{i}", batch.first_seq),
+                    "market": market,
+                    "side": if long { "long" } else { "short" },
+                    "qty": qty,
+                    "entry_e12": entry_e12.to_string(),
+                    "exit_e12": exit_e12.to_string(),
+                    "pnl_micro": pnl,
+                    "credited_micro": credited,
+                    "fees_micro": fees,
+                    "quick": quick,
+                    "reason": format!("{reason:?}"),
+                    "opened_at": timer_start,
+                    "closed_at": time,
+                    "phase": phase,
+                    "intent_id": intent_id,
+                }));
+            }
+            _ => {}
+        }
+    }
+}
+
 fn view_json(v: &ChainView) -> Value {
     json!({"seq": v.seq, "hash": hex(&v.journal_hash), "b": v.b, "flat": v.flat, "phase": v.phase})
 }
@@ -180,6 +344,10 @@ struct Host {
     decision: Option<PassDecision>,
     /// Signatures of this account's transactions sent by this process (newest last).
     sigs: Vec<(String, String)>,
+    /// Closed trades, oldest first: one per `Close` event of the drained batches. Rebuilt by the replay of the log (every `d`
+    /// entry drains the same batches again), so it needs no file of its own.
+    trades: Vec<Value>,
+    fees: FeeBook,
 }
 
 impl Host {
@@ -210,6 +378,10 @@ impl Host {
             "d" => {
                 let hb = e.get("hb").and_then(Value::as_bool).unwrap_or(false);
                 let mut b = self.ev.drain_batches(&policy(hb));
+                let phase = self.ev.phase();
+                for batch in &b {
+                    self.note_trades(batch, phase);
+                }
                 self.unposted.append(&mut b);
             }
             "pass" => {
@@ -235,6 +407,11 @@ impl Host {
             other => return Err(format!("unknown log entry {other}")),
         }
         Ok(())
+    }
+
+    /// Collects the closed trades and the fees of one drained batch.
+    fn note_trades(&mut self, b: &Batch, phase: u8) {
+        collect_trades(&b.batch, phase, &mut self.fees, &mut self.trades);
     }
 
     /// Applies and logs (the log is written first for `d`: a drain must never be lost once its batches may be on chain).
@@ -269,6 +446,10 @@ struct Server {
     claims: Vec<(Pubkey, Pubkey)>,
     /// Seconds without a post after which an account with a position posts a `Meta` heartbeat (`HEARTBEAT_SECS`; the selftest shortens it).
     heartbeat_secs: i64,
+    /// Browser origins allowed by CORS (`SETL8_LIVE_ORIGINS`).
+    origins: Vec<String>,
+    /// (market, interval) -> (the second it was fetched, the answer).
+    candles: BTreeMap<(u16, String), (i64, Value)>,
     /// TEST HOOK, local validator only (`SETL8_LIVE_CRASH_AFTER`): the process exits at this point, before the log line that would
     /// record it: `decision` (the pass decision is logged, nothing sent), `confirm_pass`, `reject_pass`, `finalize_pass` (the
     /// transaction landed).
@@ -444,7 +625,7 @@ impl Server {
         rules.ruleset_version = on.ruleset_version;
         let ev = Evaluator::new(rules, params, Box::new(Ed25519Check)).map_err(|e| format!("evaluator config: {e:?}"))?;
         let a = AcctRef { name: format!("live-{}", &key[..key.len().min(8)]), trader, challenge_id };
-        let mut h = Host { a, address, ev, log, unposted: Vec::new(), watch: BTreeMap::new(), last_post: wall_now(), retry_at: 0, max_nonce: 0, error: None, decision: None, sigs: Vec::new() };
+        let mut h = Host { a, address, ev, log, unposted: Vec::new(), watch: BTreeMap::new(), last_post: wall_now(), retry_at: 0, max_nonce: 0, error: None, decision: None, sigs: Vec::new(), trades: Vec::new(), fees: FeeBook::default() };
         if lines.is_empty() {
             h.append(&header)?;
         }
@@ -657,6 +838,121 @@ impl Server {
             },
             "error": h.error,
             "signatures": h.sigs.iter().rev().take(25).map(|(l, s)| json!({"label": l, "signature": s})).collect::<Vec<_>>(),
+        }))
+    }
+
+    /// `GET /candles?market=<id>&interval=<1m|5m|15m|1h|4h|1d>`: the market's candles from its own launch source, oldest first.
+    fn candles_json(&mut self, r: &Rehearsal, q: &BTreeMap<String, String>, now: i64) -> Reply {
+        let Some(m) = q.get("market").and_then(|s| s.parse::<u16>().ok()).and_then(|id| r.launch.markets.iter().find(|x| x.args.market_id == id)) else { return bad("market: the id of a launch market is required") };
+        let id = m.args.market_id;
+        let Some((interval, step)) = q.get("interval").and_then(|i| CANDLE_INTERVALS.iter().find(|x| x.0 == i)).copied() else { return bad("interval: one of 1m, 5m, 15m, 1h, 4h, 1d") };
+        let key = (id, interval.to_string());
+        if let Some((at, v)) = self.candles.get(&key) {
+            if now - at < CANDLE_CACHE_SECS {
+                return Ok(v.clone());
+            }
+        }
+        let wrap = |candles: Vec<Value>| json!({"market": id, "symbol": m.symbol, "interval": interval, "candles": candles});
+        let fetched: Result<Vec<Value>, String> = if self.price_stub.is_some() {
+            self.demand_until = now + DEMAND_SECS;
+            self.refresh_mids(r, now);
+            self.mids.get(&id).map(|x| stub_candles(x.0, now, step)).ok_or_else(|| "the price stub has no price for this symbol".to_string())
+        } else if m.source == SOURCE_GMX_TICKERS {
+            let url = format!("{}/prices/candles?tokenSymbol={}&period={interval}&limit={CANDLE_LIMIT}", self.gmx_url, m.symbol);
+            self.agent.get(&url).call().map_err(|_| "the candle source did not answer (GMX)".to_string()).and_then(|resp| resp.into_json::<Value>().map_err(|_| "the candle source sent no JSON (GMX)".to_string())).map(|v| gmx_candles(&v))
+        } else if m.source == SOURCE_HL_XYZ {
+            let span = step.saturating_mul(i64::try_from(CANDLE_LIMIT).unwrap_or(300));
+            let body = json!({"type": "candleSnapshot", "req": {"coin": m.symbol, "interval": interval, "startTime": (now - span) * 1000, "endTime": now * 1000}});
+            self.agent.post(&self.hl_url).send_json(body).map_err(|_| "the candle source did not answer (Hyperliquid)".to_string()).and_then(|resp| resp.into_json::<Value>().map_err(|_| "the candle source sent no JSON (Hyperliquid)".to_string())).map(|v| hl_candles(&v))
+        } else {
+            Err("this market's source has no candles".to_string())
+        };
+        match fetched {
+            Ok(c) if !c.is_empty() => {
+                let v = wrap(c);
+                self.candles.insert(key, (now, v.clone()));
+                Ok(v)
+            }
+            // the venue failed or sent nothing usable: the last answer if there is one
+            other => match self.candles.get(&key) {
+                Some((_, v)) => Ok(v.clone()),
+                None => Err((502, other.err().unwrap_or_else(|| "the candle source returned no candles for this market".to_string()))),
+            },
+        }
+    }
+
+    /// `GET /trades`: the account's closed trades (oldest first) and their totals.
+    fn trades_json(&self, r: &Rehearsal, h: &Host) -> Value {
+        let symbol = |m: u64| r.launch.markets.iter().find(|x| u64::from(x.args.market_id) == m).map(|x| x.symbol.clone()).unwrap_or_default();
+        let trades: Vec<Value> = h
+            .trades
+            .iter()
+            .map(|t| {
+                let mut t = t.clone();
+                let sym = symbol(t.get("market").and_then(Value::as_u64).unwrap_or(u64::MAX));
+                if let Some(o) = t.as_object_mut() {
+                    o.insert("symbol".into(), json!(sym));
+                }
+                t
+            })
+            .collect();
+        let credited = |t: &Value| t.get("credited_micro").and_then(Value::as_i64).unwrap_or(0);
+        let wins = trades.iter().filter(|t| credited(t) > 0).count();
+        let losses = trades.iter().filter(|t| credited(t) < 0).count();
+        let total: i64 = trades.iter().map(credited).sum();
+        json!({
+            "account": h.address.to_string(),
+            "trades": trades,
+            "summary": {"closed": h.trades.len(), "wins": wins, "losses": losses, "credited_micro": total, "fees_micro": h.fees.total},
+        })
+    }
+
+    /// `POST /tx/send {transaction_base64}`: relays a wallet-signed `open_account` or `request_advance` through this host's RPC,
+    /// so the browser needs no RPC endpoint. Nothing else is relayed.
+    fn tx_send(&mut self, r: &mut Rehearsal, body: &Value) -> Reply {
+        let Some(bytes) = body.get("transaction_base64").and_then(Value::as_str).and_then(|s| base64::engine::general_purpose::STANDARD.decode(s.trim()).ok()) else { return bad("transaction_base64: a base64 transaction is required") };
+        let Ok(tx) = bincode::deserialize::<Transaction>(&bytes) else { return bad("the bytes are not a legacy transaction") };
+        let instruction = relayable(&tx, &r.ids.lev).map_err(|e| (400, e))?;
+        let signature = r.c.send_raw(&bytes).map_err(|e| {
+            // a refused preflight is the trader's answer (not enough funds, the program's own error), not a gateway fault
+            let code = if e.data.is_some() { 409 } else { 502 };
+            let logs = e.data.as_ref().and_then(|d| d.get("logs")).and_then(Value::as_array).and_then(|l| l.iter().rev().filter_map(Value::as_str).find(|x| x.contains("Error") || x.contains("failed"))).unwrap_or("");
+            (code, format!("the transaction was refused: {}{}{logs}", e.message, if logs.is_empty() { "" } else { " | " }))
+        })?;
+        Ok(json!({"signature": signature, "instruction": instruction}))
+    }
+
+    /// `GET /vault`: the payout vault as a page needs it (read only).
+    fn vault_json(&mut self, r: &mut Rehearsal) -> Reply {
+        let vs = r.vault_view().map_err(chain_err)?;
+        let vs_key = r.vault_state();
+        let (usdc, usdt) = (r.usdc(), r.usdt());
+        let (pool_c, pool_t) = (r.ids.pool(&vs_key, &usdc), r.ids.pool(&vs_key, &usdt));
+        let now = r.c.now().map_err(|e| chain_err(e.to_string()))?;
+        let next = if vs.cycle_started_at == 0 { now } else { vs.cycle_started_at.saturating_add(VAULT_HEARTBEAT_MIN_GAP_SECS) };
+        let mut known: Vec<Value> = Vec::new();
+        for (claim, trader) in &self.claims {
+            if let Some(c) = r.c.account(claim).map_err(|e| chain_err(e.to_string()))?.and_then(|a| vaultview::parse_claim(&a.data)) {
+                known.push(json!({"claim": claim.to_string(), "trader": trader.to_string(), "request_id": c.request_id, "owed_micro": c.owed}));
+            }
+        }
+        Ok(json!({
+            "vault_program": r.ids.vault.to_string(),
+            "vault_state": vs_key.to_string(),
+            "currency": "test USDC / test USDT (devnet)",
+            "pools": [
+                {"symbol": "USDC", "mint": usdc.to_string(), "pool": pool_c.to_string(), "balance_micro": r.token_balance(&pool_c), "floor_micro": vs.usdc_floor},
+                {"symbol": "USDT", "mint": usdt.to_string(), "pool": pool_t.to_string(), "balance_micro": r.token_balance(&pool_t), "floor_micro": vs.usdt_floor},
+            ],
+            "open_claims_count": vs.open_claims_count,
+            "open_claims_total_micro": vs.open_claims_total,
+            "cycle_id": vs.cycle_id,
+            "cycle_active": vs.cycle_active,
+            "last_cycle_started_at": vs.cycle_started_at,
+            "next_cycle_allowed_at": next,
+            "min_gap_secs": VAULT_HEARTBEAT_MIN_GAP_SECS,
+            "cluster_time": now,
+            "host_claims": known,
         }))
     }
 
@@ -1054,6 +1350,10 @@ impl Server {
             ("GET", "/tx/open-account") => self.open_account_tx(r, &req.query),
             ("GET", "/wallet") => self.wallet(r, &req.query),
             ("GET", "/tiers") => self.tiers(r),
+            ("GET", "/candles") => self.candles_json(r, &req.query, now),
+            ("GET", "/trades") => Self::target(&req.query, &Value::Null).and_then(|(t, id)| self.with_host(r, t, id, |srv, r, h| Ok(srv.trades_json(r, h)))),
+            ("GET", "/vault") => self.vault_json(r),
+            ("POST", "/tx/send") => self.tx_send(r, &json_body()),
             ("POST", "/faucet") => self.faucet(r, &json_body()),
             ("POST", "/order") => self.order(r, &json_body()),
             ("POST", "/pass") => self.pass(r, &json_body()),
@@ -1075,6 +1375,13 @@ struct Req {
     path: String,
     query: BTreeMap<String, String>,
     body: Vec<u8>,
+    /// The request's `Origin` header (a browser page of another origin sends one).
+    origin: Option<String>,
+}
+
+/// The value of a request header (names are case-insensitive).
+fn header_value(head: &str, name: &str) -> Option<String> {
+    head.split("\r\n").skip(1).filter_map(|l| l.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string())
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -1118,7 +1425,9 @@ fn read_request(s: &mut TcpStream) -> Option<Req> {
         }
         buf.extend_from_slice(&tmp[..n]);
     };
-    let (method, path, query, len) = parse_head(&String::from_utf8_lossy(&buf[..head_end]))?;
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let (method, path, query, len) = parse_head(&head)?;
+    let origin = header_value(&head, "origin");
     if len > MAX_BODY {
         return None;
     }
@@ -1131,12 +1440,15 @@ fn read_request(s: &mut TcpStream) -> Option<Req> {
         body.extend_from_slice(&tmp[..n]);
     }
     body.truncate(len);
-    Some(Req { method, path, query, body })
+    Some(Req { method, path, query, body, origin })
 }
 
-fn respond(s: &mut TcpStream, code: u16, ctype: &str, body: &[u8]) {
+/// `cors`: the allowed origin to echo (the request's own `Origin`, already checked against the list), if any.
+fn respond(s: &mut TcpStream, code: u16, ctype: &str, body: &[u8], cors: Option<&str>) {
     let reason = match code {
         200 => "OK",
+        204 => "No Content",
+        403 => "Forbidden",
         400 => "Bad Request",
         404 => "Not Found",
         409 => "Conflict",
@@ -1145,7 +1457,8 @@ fn respond(s: &mut TcpStream, code: u16, ctype: &str, body: &[u8]) {
         503 => "Service Unavailable",
         _ => "Error",
     };
-    let head = format!("HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", body.len());
+    let cors = cors.map(|o| format!("Access-Control-Allow-Origin: {o}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: content-type\r\nAccess-Control-Max-Age: 600\r\n")).unwrap_or_default();
+    let head = format!("HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nVary: Origin\r\n{cors}Connection: close\r\n\r\n", body.len());
     let _ = s.write_all(head.as_bytes());
     let _ = s.write_all(body);
     let _ = s.flush();
@@ -1155,7 +1468,8 @@ fn respond(s: &mut TcpStream, code: u16, ctype: &str, body: &[u8]) {
 
 /// Runs until the process is stopped. Settings come from the environment (all optional): `SETL8_LIVE_BIND` (default 127.0.0.1:8797),
 /// `SETL8_LIVE_PRICE_URL`, `SETL8_LIVE_WEB3_JS` (path of `@solana/web3.js/lib/index.iife.min.js`, served to the page at /web3.js),
-/// `SETL8_LIVE_MOCK_PROOFS=1` (mock price proofs, source 255, instead of each market's real source format).
+/// `SETL8_LIVE_MOCK_PROOFS=1` (mock price proofs, source 255, instead of each market's real source format), `SETL8_LIVE_ORIGINS`
+/// (the browser origins CORS allows, comma separated; default the web app and the terminal on ports 3100 and 3102; never `*`).
 pub fn serve_command(r: &mut Rehearsal) -> Result<i32, String> {
     let dir = r.work.join("live");
     std::fs::create_dir_all(&dir).map_err(|e| format!("live directory: {e}"))?;
@@ -1201,6 +1515,8 @@ pub fn serve_command(r: &mut Rehearsal) -> Result<i32, String> {
         mock_proofs: std::env::var("SETL8_LIVE_MOCK_PROOFS").is_ok_and(|v| v == "1"),
         web3_js: std::env::var("SETL8_LIVE_WEB3_JS").ok().map(PathBuf::from).filter(|p| Path::new(p).is_file()),
         claims: Vec::new(),
+        origins: std::env::var("SETL8_LIVE_ORIGINS").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| DEFAULT_ORIGINS.to_string()).split(',').map(|o| o.trim().trim_end_matches('/').to_string()).filter(|o| !o.is_empty() && o != "*").collect(),
+        candles: BTreeMap::new(),
         heartbeat_secs,
         crash_after,
     };
@@ -1212,8 +1528,15 @@ pub fn serve_command(r: &mut Rehearsal) -> Result<i32, String> {
         match listener.accept() {
             Ok((mut s, _)) => {
                 if let Some(req) = read_request(&mut s) {
-                    let (code, ctype, body) = srv.route(r, &req);
-                    respond(&mut s, code, ctype, &body);
+                    let cors = origin_allowed(&srv.origins, req.origin.as_deref()).map(str::to_string);
+                    if req.method == "OPTIONS" {
+                        // a preflight: allowed origins get the grant, any other origin is refused (and gets no CORS header)
+                        let code = if cors.is_some() { 204 } else { 403 };
+                        respond(&mut s, code, "text/plain", b"", cors.as_deref());
+                    } else {
+                        let (code, ctype, body) = srv.route(r, &req);
+                        respond(&mut s, code, ctype, &body, cors.as_deref());
+                    }
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(40)),
@@ -1327,6 +1650,138 @@ mod tests {
         delisted[0]["universe"][12]["isDelisted"] = json!(true);
         assert_eq!(hl_xyz_price(&delisted, "xyz:JP225"), Err("delisted on the venue"));
         assert!(hl_xyz_price(&json!({"error": "down"}), "xyz:JP225").is_err());
+    }
+
+    #[test]
+    fn cors_echoes_only_a_listed_origin() {
+        let allowed: Vec<String> = DEFAULT_ORIGINS.split(',').map(str::to_string).collect();
+        assert_eq!(origin_allowed(&allowed, Some("http://127.0.0.1:3100")), Some("http://127.0.0.1:3100"));
+        assert_eq!(origin_allowed(&allowed, Some("http://localhost:3102")), Some("http://localhost:3102"));
+        for refused in ["http://127.0.0.1:3101", "http://evil.example", "https://127.0.0.1:3100", "http://127.0.0.1:3100/", "*", "null", ""] {
+            assert_eq!(origin_allowed(&allowed, Some(refused)), None, "{refused}");
+        }
+        // no Origin header (the built-in page, curl, the journeys): no CORS header, and the request is served as before
+        assert_eq!(origin_allowed(&allowed, None), None);
+        let head = "OPTIONS /order HTTP/1.1\r\nHost: x\r\nORIGIN:  http://127.0.0.1:3102 \r\nAccess-Control-Request-Method: POST";
+        assert_eq!(header_value(head, "origin").as_deref(), Some("http://127.0.0.1:3102"));
+        assert_eq!(header_value("GET / HTTP/1.1\r\nHost: x", "origin"), None);
+    }
+
+    #[test]
+    fn venue_candles_become_ascending_candles() {
+        // GMX answers newest first; captured shape, 17 Nov 2026
+        let gmx = json!({"period": "1m", "candles": [[1794893400, 64927.89, 64941.54, 64926.33, 64935.24], [1794893340, 64945.47, 64946.01, 64924.55, 64927.89], [1794893340, 1.0, 1.0, 1.0, 1.0], ["bad"]]});
+        let c = gmx_candles(&gmx);
+        assert_eq!(c.len(), 2);
+        assert_eq!((c[0]["time"].as_i64(), c[1]["time"].as_i64()), (Some(1794893340), Some(1794893400)));
+        assert_eq!(c[1], json!({"time": 1794893400, "open": 64927.89, "high": 64941.54, "low": 64926.33, "close": 64935.24}));
+        assert!(gmx_candles(&json!({"error": "down"})).is_empty());
+        // Hyperliquid: open time in ms, decimal strings
+        let hl = json!([{"t": 1794884400000u64, "T": 1794887999999u64, "s": "xyz:AAPL", "i": "1h", "o": "352.51", "c": "353.73", "h": "353.8", "l": "352.27", "v": "1.0", "n": 3}, {"t": 1794880800000u64, "o": "352.65", "c": "352.5", "h": "353.08", "l": "352.45"}, {"t": 1, "o": "x", "c": "1", "h": "1", "l": "1"}]);
+        let c = hl_candles(&hl);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0], json!({"time": 1794880800, "open": 352.65, "high": 353.08, "low": 352.45, "close": 352.5}));
+        assert_eq!(c[1]["time"], 1794884400);
+        assert!(hl_candles(&json!({"error": "down"})).is_empty());
+    }
+
+    #[test]
+    fn stub_candles_are_deterministic_and_end_at_the_stub_price() {
+        let mid = 100_000_500_000_000_000u64; // 100,000.50
+        let a = stub_candles(mid, 1_794_900_007, 60);
+        assert_eq!(a, stub_candles(mid, 1_794_900_050, 60), "the same candle of time gives the same answer");
+        assert_eq!(a.len(), CANDLE_LIMIT);
+        assert_eq!(a.last().unwrap()["time"], 1_794_900_000);
+        assert!((a.last().unwrap()["close"].as_f64().unwrap() - 100_000.5).abs() < 1e-6);
+        for w in a.windows(2) {
+            assert_eq!(w[1]["time"].as_i64().unwrap() - w[0]["time"].as_i64().unwrap(), 60);
+            assert!((w[1]["open"].as_f64().unwrap() - w[0]["close"].as_f64().unwrap()).abs() < 1e-6, "each candle opens where the last closed");
+        }
+        for c in &a {
+            let f = |k: &str| c[k].as_f64().unwrap();
+            assert!(f("low") <= f("open").min(f("close")) && f("high") >= f("open").max(f("close")) && f("low") > 0.0);
+        }
+    }
+
+    #[test]
+    fn only_a_signed_open_account_or_request_advance_is_relayed() {
+        use solana_keypair::Keypair;
+        use solana_signer::Signer;
+        let lev = Pubkey::new_unique();
+        let ids = ix::Ids { lev, vault: Pubkey::new_unique() };
+        let trader = Keypair::new();
+        let bh = solana_hash::Hash::default();
+        let signed = |ixs: &[anchor_lang::solana_program::instruction::Instruction]| {
+            let mut tx = Transaction::new_unsigned(Message::new_with_blockhash(ixs, Some(&trader.pubkey()), &bh));
+            tx.try_partial_sign(&[&trader], bh).unwrap();
+            tx
+        };
+        let advance = ix::request_advance(&ids, &trader.pubkey(), 3);
+        // the instruction alone, and with compute-budget and Lighthouse instructions around it
+        assert_eq!(relayable(&signed(std::slice::from_ref(&advance)), &lev), Ok("request_advance"));
+        let guard = anchor_lang::solana_program::instruction::Instruction { program_id: LIGHTHOUSE, accounts: vec![], data: vec![1, 2, 3] };
+        assert_eq!(relayable(&signed(&[ix::compute_budget_limit(400_000), ix::compute_budget_price(5), advance.clone(), guard]), &lev), Ok("request_advance"));
+        let mut open = advance.clone();
+        open.data = ix::anchor_disc("open_account").to_vec();
+        assert_eq!(relayable(&signed(std::slice::from_ref(&open)), &lev), Ok("open_account"));
+        // not signed
+        let unsigned = Transaction::new_unsigned(Message::new_with_blockhash(std::slice::from_ref(&advance), Some(&trader.pubkey()), &bh));
+        assert!(relayable(&unsigned, &lev).unwrap_err().contains("not fully signed"));
+        // another program (a transfer), alone or beside the allowed instruction
+        let transfer = anchor_lang::solana_program::system_instruction::transfer(&trader.pubkey(), &Pubkey::new_unique(), 1);
+        assert!(relayable(&signed(std::slice::from_ref(&transfer)), &lev).unwrap_err().contains("relays only"));
+        assert!(relayable(&signed(&[advance.clone(), transfer]), &lev).unwrap_err().contains("relays only"));
+        // another instruction of the same program, two allowed instructions, or none at all
+        let mut other = advance.clone();
+        other.data = ix::anchor_disc("post_journal").to_vec();
+        assert!(relayable(&signed(&[other]), &lev).unwrap_err().contains("another instruction"));
+        assert!(relayable(&signed(&[advance.clone(), open]), &lev).unwrap_err().contains("more than one"));
+        assert!(relayable(&signed(&[ix::compute_budget_limit(1)]), &lev).unwrap_err().contains("no open_account"));
+        // the same instruction for another deployment of the program is not this host's
+        assert!(relayable(&signed(&[advance]), &Pubkey::new_unique()).is_err());
+    }
+
+    #[test]
+    fn closes_become_trades_with_the_fees_of_their_market() {
+        use journal_types::{CloseReason, FeeKind, JournalBatch, JournalEvent, OrderKind, Side, NO_PROOF};
+        let close = |market: u16, side: Side, pnl: i64, credited: i64, quick: bool, reason: CloseReason| JournalEvent::Close { market, side, qty: 400, entry_e12: 100_000_000_000_000_000, exit_e12: 101_000_000_000_000_000, time: 1_000_050, timer_start: 1_000_000, pnl, quick, credited, reason, intent_id: 7, proof: NO_PROOF };
+        let fill = |market: u16| JournalEvent::Fill { market, side: Side::Long, order_kind: OrderKind::Market, qty: 400, price_e12: 100_000_000_000_000_000, time: 1_000_000, avg_entry_after: 100_000_000_000_000_000, margin: 1, sl: 0, tp: 0, intent_id: 6, proof: NO_PROOF };
+        let fee = |kind: FeeKind, market: u16, amount: u64| JournalEvent::Fee { kind, market, amount, time: 1_000_000 };
+        let batch = |first_seq: u64, events: Vec<JournalEvent>| JournalBatch { first_seq, prev_hash: [0; 32], events, proofs: vec![] };
+        // the evaluator's order: a Fill then its commission; a Close then its commission
+        let batches = || {
+            vec![
+                (1u8, batch(1, vec![fill(0), fee(FeeKind::Commission, 0, 8), fill(2), fee(FeeKind::Commission, 2, 5)])),
+                (1, batch(5, vec![fee(FeeKind::Holding, 0, 3)])),
+                (1, batch(6, vec![close(0, Side::Long, 400, 400, false, CloseReason::Manual), fee(FeeKind::Commission, 0, 9)])),
+                // market 0 opens again at once: its new commission belongs to the NEXT trade, not to the closed one
+                (1, batch(8, vec![fill(0), fee(FeeKind::Commission, 0, 7)])),
+                (2, batch(10, vec![close(2, Side::Short, -300, -150, true, CloseReason::StopLoss), fee(FeeKind::Commission, 2, 4)])),
+            ]
+        };
+        let run = || {
+            let (mut book, mut trades) = (FeeBook::default(), Vec::new());
+            for (phase, b) in batches() {
+                collect_trades(&b, phase, &mut book, &mut trades);
+            }
+            (book, trades)
+        };
+        let (book, trades) = run();
+        assert_eq!(trades.len(), 2);
+        let t = &trades[0];
+        assert_eq!((t["id"].as_str(), t["market"].as_u64(), t["side"].as_str()), (Some("6-0"), Some(0), Some("long")));
+        // opening commission 8 + holding 3 + closing commission 9
+        assert_eq!((t["pnl_micro"].as_i64(), t["credited_micro"].as_i64(), t["fees_micro"].as_u64()), (Some(400), Some(400), Some(20)));
+        assert_eq!((t["opened_at"].as_i64(), t["closed_at"].as_i64(), t["phase"].as_u64(), t["quick"].as_bool()), (Some(1_000_000), Some(1_000_050), Some(1), Some(false)));
+        assert_eq!((t["entry_e12"].as_str(), t["exit_e12"].as_str(), t["reason"].as_str()), (Some("100000000000000000"), Some("101000000000000000"), Some("Manual")));
+        // a quick short closed by its stop in phase 2: half credited; its own two commissions
+        let u = &trades[1];
+        assert_eq!((u["side"].as_str(), u["fees_micro"].as_u64(), u["reason"].as_str(), u["phase"].as_u64(), u["credited_micro"].as_i64(), u["quick"].as_bool()), (Some("short"), Some(9), Some("StopLoss"), Some(2), Some(-150), Some(true)));
+        // every fee is in the total; the reopened market 0 still holds its opening commission for its next trade
+        assert_eq!(book.total, 36);
+        assert_eq!(book.open.get(&0), Some(&7));
+        // replaying the same batches from scratch gives the same list (what a restart does)
+        assert_eq!(run().1, trades);
     }
 
     #[test]

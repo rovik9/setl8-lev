@@ -1,0 +1,50 @@
+# journey3.mjs on the final host build (app-host), local validator, price stub; trader keys in memory only
+[   0.0s] -- serve started without test hooks
+[   0.0s]   [stub] price-stub: http://127.0.0.1:8798/ BTC 100000
+[   0.1s]   [serve] serve: live evaluator host on http://127.0.0.1:8797/ (cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7)
+[   0.1s]   [serve] serve: open http://127.0.0.1:8797/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.
+[   0.6s] == 1. CORS: only the app origins
+[   0.7s] PASS  preflight from http://127.0.0.1:3102: HTTP 204, allow-origin http://127.0.0.1:3102, methods GET, POST, OPTIONS, headers content-type
+[   0.7s] PASS  preflight from http://127.0.0.1:3999: HTTP 403, no allow-origin header
+[   0.8s] PASS  GET /health from http://127.0.0.1:3102: allow-origin echoed, Vary: Origin
+[   0.8s] PASS  GET /health from http://127.0.0.1:3999: answered without an allow-origin header (a browser will not hand it to the page)
+[   0.9s] PASS  GET /health with no Origin (the built-in page, curl): as before, no CORS header
+[   0.9s] == 2. GET /candles (stub mode)
+[   0.9s] PASS  /candles?market=0&interval=1m: 300 candles, 60 s apart, ascending, last close 100000.00 (stub price 100000)
+[   1.0s] PASS  /candles interval=1h: 300 candles 3600 s apart, every candle well formed
+[   1.0s] PASS  an unknown interval and an unknown market are refused (HTTP 400, 400)
+[   1.0s] == 3. POST /tx/send: the purchase, relayed
+[   1.9s] PASS  an unsigned open_account is refused (HTTP 400: the transaction is not fully signed)
+[   2.0s] PASS  a signed SOL transfer is refused (HTTP 400: this host relays only its own program's open_account and request_advance; the transaction calls 11111111111111111111111111111111); the wallet's SOL is unchanged (nothing was sent)
+[   2.1s] PASS  bytes that are not a transaction are refused (HTTP 400)
+[   2.1s] PASS  the wallet-signed open_account is relayed (HTTP 200, open_account) [2vF24YG5B2uDnmF7qzjQHTenBTFZ9ZZUDkRUrpwr4C1o6Ms3CUirz5HD2pQf9mhcXb8o5ufEK4vw2ebeKgMtzuBN]
+[   2.7s] PASS  GET /wallet lists the new account 33WD5zHyBtnaZh1DBhBY9tAvwa1f5VsZgntqsiDqHCpw; test USDC 1000.000000 -> 969.880000 (the price and the fee, 30.120000)
+[   2.8s] PASS  the account is loaded: phase 1, seq 0, in sync
+[   2.8s] == 4. GET /trades
+[   2.8s] PASS  a new account has no trades
+[   2.9s] PASS  A: market buy 0.1 BTC accepted (nonce 1)
+[   5.4s] holding 50 s (the quick-trade window is 45 s) ...
+[  55.4s] price moved 100000 -> 102400.00
+[  58.4s] PASS  A: close accepted (nonce 2)
+[  60.4s] PASS  one closed trade: BTC long qty 100000, entry 100010, exit 102389.76, reason Manual, held 55 s, phase 1
+[  60.4s] PASS  the numbers agree with the account: P&L 237.976000 credited 237.976000 - fees 4.047996 = 233.928004 = balance change 233.928004
+[  60.4s] -- serve started without test hooks
+[  60.5s]   [serve] serve: live evaluator host on http://127.0.0.1:8797/ (cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7)
+[  60.5s]   [serve] serve: open http://127.0.0.1:8797/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.
+[  61.1s] PASS  after a restart the replayed log gives exactly the same /trades answer
+[  61.1s] == 5. POST /tx/send: request_advance, then the pass, the payout and GET /vault
+[  61.1s] PASS  GET /vault: USDC pool 50019.500000, USDT pool 0.000000, open claims 0 (0.000000), last cycle 0, next allowed 1794894309
+[  61.1s] PASS  the closed balance 2733.928004 is past the target 2700.000000
+[  61.6s] PASS  the wallet-signed request_advance is relayed (HTTP 200) [5m7v2XMmvVitauFbpqyH5sbqJhxyzHK83hx65ZF7QShMm79sgeM4TKTQZmy2YuYG9FSyiW4CuRsY2FYYDvVGxEkt]
+[  64.4s] PASS  POST /pass: confirmed; phase 2 started with a fresh balance
+[  64.5s] PASS  A: phase 2: market buy 0.1 BTC accepted (nonce 3)
+[  66.1s] holding 50 s ...
+[ 116.1s] price moved 102400 -> 104857.60
+[ 119.2s] PASS  A: phase 2: close accepted (nonce 4)
+[ 124.4s] PASS  phase 2: request_advance relayed, POST /pass: confirmed
+[ 124.4s] waiting out the selftest pass delay ...
+[ 217.7s] PASS  POST /finalize 93 s after the confirmation: phase 3, claim EXasC7DtBeBmNwUmwiWG8UB48TqwBmFxdUrfADN6fwVJ
+[ 217.7s] PASS  GET /vault after the finalize: one host claim of 200.000000, open claims 0 -> 1
+[ 221.4s] PASS  POST /settle paid 200.000000 (1 claim); GET /vault: no host claim left, cycle 0 -> 1, last cycle 1794894467, next allowed 1795326467 (+432000 s)
+[ 221.4s] PASS  GET /trades now lists both trades (phases 1, 2)
+[ 221.4s] == result: 31 of 31 checks passed

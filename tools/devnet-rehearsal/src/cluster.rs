@@ -413,6 +413,14 @@ impl Cluster {
         Ok(Sent { info, size: bytes.len(), v0: !tables.is_empty() })
     }
 
+    /// Relays an already signed transaction as it is (`sendTransaction`, preflight on) and returns its signature without waiting
+    /// for confirmation. A failed preflight comes back as the error.
+    pub fn send_raw(&self, bytes: &[u8]) -> Result<String, RpcError> {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let sig = self.rpc.call("sendTransaction", json!([b64, {"encoding": "base64", "skipPreflight": false, "preflightCommitment": "confirmed", "maxRetries": 5}]))?;
+        Ok(sig.as_str().unwrap_or_default().to_string())
+    }
+
     /// The finalized slot (a slot the `SlotHashes` sysvar certainly holds).
     pub fn finalized_slot(&self) -> Result<u64, RpcError> {
         Ok(self.rpc.call("getSlot", json!([{"commitment": "finalized"}]))?.as_u64().unwrap_or(0))
