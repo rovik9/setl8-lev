@@ -4,11 +4,13 @@ The real program (the frozen candidate, re-keyed in a scratch copy), the real co
 
 ## 0. Status: read this first
 
-**The run on devnet HAS happened (day 1: 2026-10-31).** The public RPC faucet is closed (error 410, "The RPC faucet is closed on this cluster"), so the `upgrade-authority` and the `keeper` were funded by hand in the browser faucet (10 SOL each) and `distribute` (the keeper pays the small keys and tops up the upgrade authority) did the rest. Then: `deploy` of the frozen programs (vault `qmeDsSeK7eFSU8aNoqLFJxZstoMA3EgMrcsuMFjsF2Z`, sha256 `ef6bbe719c466006795c43eb1cf708a9e1fec42c92b4e29e7c66a9bf61a0f15c`, 535,712 bytes; lev trading `HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY`, sha256 `03b0333240a531af718f297d803d512efaf2cb5cd1edf21712e0734e179343ee`, 862,704 bytes; about 7.11 SOL of rent and fees) and `run` (S0 to S5: all PASS, 154 checks, 135 transactions).
+**The devnet rehearsal is COMPLETE (day 1: 2026-10-31, day 2: 2026-11-02).** The public RPC faucet is closed (error 410), so the `upgrade-authority` and the `keeper` were funded by hand in the browser faucet (10 SOL each) and `distribute` (the keeper pays the small keys and tops up the upgrade authority) did the rest. Deployed: the vault `qmeDsSeK7eFSU8aNoqLFJxZstoMA3EgMrcsuMFjsF2Z` (sha256 `ef6bbe719c466006795c43eb1cf708a9e1fec42c92b4e29e7c66a9bf61a0f15c`, 535,712 bytes) and lev trading `HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY` (sha256 `03b0333240a531af718f297d803d512efaf2cb5cd1edf21712e0734e179343ee`, 862,704 bytes); about 7.11 SOL for the deployment (rent and fees) and 0.135 SOL for the runs of both days, about 7.25 SOL in total.
 
-**Day 2 is pending** and exists only after the real 1-day pass delay: from unix second **1793535634 (2026-11-01 12:20:34 UTC)** `run` again finalizes A1's pass (the vault queues the payout claim), starts phase 3, runs the third reset, and then the payout leg (S2-payout: `reconcile_product`, `begin_heartbeat`, `settle_claims`, `finalize_heartbeat`, the trader's balance before and after). The 12-hour breach lock of F1 expires at unix second 1793493107 (2026-11-01 00:31:47 UTC), so one `run` after 12:20 UTC covers both. Until then the day-2 rows of this file and `handover/devnet-demo.md` steps 5 to 7 say PENDING.
+Results: S0 to S5 PASS on day 1 (154 checks); on day 2 (the real 1-day pass delay, unlock 2026-11-01 12:20:34 UTC) S2-day2 PASS (12 checks), S2-lock PASS (F1 trades again after the 12-hour breach lock), S2-payout PASS (10 checks) and S4 and S5 re-run PASS. 150 transactions in total. No FAIL anywhere; no program or evaluator bug.
 
-The selftest numbers (a local validator with a scratch build whose minimum delay is 60 s) are kept in their own column in section 4 and are NOT devnet results. The payout leg and the S5 verifier ran in the selftest as well: S2-payout PASS (10 checks: the claim of 200 USDC paid in full, the trader's balance +200, the claim closed, the vault's books equal the program's tally).
+**The payout leg ran on devnet.** A1's `finalize_pass` queued a payout claim of 200 USDC; `reconcile_product`, `begin_heartbeat`, `settle_claims` and `finalize_heartbeat` paid it in full (ratio 10000/10000) into the trader's token account: **99,933.736 USDC before, 100,133.736 USDC after** (+200.000), the claim is closed, the vault's queue is 0, the vault's books (1 request, 200 USDC) equal the trading program's payout tally. **How the pool was funded:** nothing was added for the payout. The pool already held the test liquidity deposited into it at setup (50,000 test USDC minted at S0 by the test mint authority, the keeper) plus the challenge fee splits of the run (299.325 USDC at the time of the payout, which alone covers the 200 USDC claim). The pool held 50,299.325 USDC at `begin_heartbeat`.
+
+The selftest numbers (a local validator with a scratch build whose minimum delay is 60 s) are kept in their own column in section 4 and are NOT devnet results. The public presentation files are `handover/devnet-demo.md`, `handover/devnet-deployment.md` and `handover/devnet-deployment.json` (they describe lev trading only; `scripts/check-demo-scope.sh` checks that).
 
 ## 1. What the rehearsal does and does not cover
 
@@ -35,7 +37,7 @@ S2 in detail (tier 0, $2,500, $30; BTC, ETH and SOL with the markets' own feed i
 
 S3 (every one must fail with the exact error of the LiteSVM suite): a batch built for G1 posted to G2 (`BadPrevHash` 6043); the same batch posted twice (`BadSequence` 6007); a post signed by the trader instead of the evaluator (`Unauthorized` 6000); a `Fill` in market 21, created after rule set v1 so its half-spread is 0 (`MarketUnpriced` 6109); `request_advance` with another key in the `sector_authority` slot (Anchor `ConstraintSeeds` 2006); `set_limits` with a 7-day pass delay (`InvalidLimits` 6034); `update_product_config` at the vault with a repeated tier size (`DuplicateChallengeSize` 6044, the vault now refuses it).
 
-**Not covered** (also section 9): the real-key default build (its admin keys are not on this machine), the 12 h lock expiry and the 4th and 5th phases, mainnet RPC behaviour, the evaluator's hot-key signer, a second price recorder, real oracle sources, the vault's heartbeat payout (5-day cycle), bonds, the admin multisig ceremony.
+**Not covered** (also section 9): the real-key default build (its admin keys are not on this machine), the 4th and 5th phases, mainnet RPC behaviour, the evaluator's hot-key signer, a second price recorder, real oracle sources, the vault's heartbeat beyond one cycle (the 5-day gap, a short pool), bonds, the admin multisig ceremony.
 
 ## 2. Keys (all throwaway, outside the repo)
 
@@ -75,7 +77,7 @@ scripts/devnet-rehearsal.sh --cluster devnet run       # day 2: touch_activity, 
 scripts/devnet-rehearsal.sh --cluster devnet payout    # (also done by `run` on day 2) the payout leg for A1's claim
 scripts/devnet-rehearsal.sh --cluster devnet manifest  # handover/devnet-deployment.json and .md
 scripts/devnet-rehearsal.sh --cluster devnet demo      # the A1 story with Explorer links (--markdown for handover/devnet-demo.md)
-# twelve hours after the breach of F1 the same command trades F1 again (scenario S2-lock)
+# twelve hours after the breach of F1 the same command trades F1 again (scenario S2-lock; done on devnet on day 2)
 ```
 
 * `build` prints: `scratch build without swaps = the freeze note's localnet hash (43fdd935...)` (the proof that the scratch tree and the toolchain give the frozen bytes), the vault `.so` (sha256 `ef6bbe719c466006795c43eb1cf708a9e1fec42c92b4e29e7c66a9bf61a0f15c`, 535,712 bytes), this program's re-keyed `.so` (sha256 `03b0333240a531af718f297d803d512efaf2cb5cd1edf21712e0734e179343ee`, 862,704 bytes: the same size as the frozen build, only the three 32-byte constants differ) and the driver's hash.
@@ -88,19 +90,32 @@ scripts/devnet-rehearsal.sh --cluster devnet demo      # the A1 story with Explo
 
 The two result columns are separate runs. The selftest column is the P23/P30 run on a local validator with a scratch build whose minimum pass delay is 60 s. The devnet column is the deployed frozen program with the real 1-day pass delay.
 
-| scenario | selftest (local validator) | devnet (real run, 2026-10-31) | first devnet signature |
+| scenario | selftest (local validator) | devnet (real run) | first devnet signature |
 |---|---|---|---|
-| S0 deploy, vault, product registration | PASS (7 checks, 15 transactions) | PASS day 1 (7 checks) | `3YZuKSENoBonFTcAEUojJXxbmB1e9B59AfVSAgbSZxxAi4rL4VY3pSRDrsa9h36Vf8Q3QW4voutxAcaw2sMNmAqx` |
-| S1 config, 21 markets, rule set v1 | PASS (7 checks, 23 transactions) | PASS day 1 (7 checks) | `4V33t4BcFXbyPcfBKVsGiPSjdRCVN4ZUeLh9HM74vANnqYmvjGNc7rTCoiNDrRVJrt54wJmDYnmxSizatULFXv4o` |
-| S2 trader lifecycle, day 1 | PASS (66 checks, 72 transactions) | PASS day 1 (66 checks) | `5FntrpmrjQD3KKrcm8Y9d46ciYzHgjDSph8Gw4bJeGWAS3dgX971B9W2UqwFEm7xfQ7yCkwKxzDzYNM6UJD4zeiv` |
-| S2 day 2 (finalize, phase 3, third reset) | PASS (12 checks, 4 transactions; delay 60 s on the selftest build) | PENDING: from unix second 1793535634 (2026-11-01 12:20:34 UTC) |  |
-| S2 payout (heartbeat, settlement, balance) | PASS (10 checks, 6 transactions; selftest build) | PENDING: after S2 day 2 |  |
-| S2 lock (F1 after 12 h) | PENDING (cannot run in a selftest) | PENDING: from unix second 1793493107 (2026-11-01 00:31:47 UTC) |  |
-| S3 attacks | PASS (25 checks, 11 refused transactions) | PASS day 1 (25 checks, 7 refusals) | `4jWbWZDdfnviA2cpaV7y7HBmVMiiu9GM3FZcoaMZzE9pQwJZwA2yBQGH4fVcwpzvg7r8GJYB3MT4MYTjX1hYgE1r` |
-| S4 measure | PASS (30 checks; D-01 is resolved by P27) | PASS day 1 (30 checks; day-2 shapes added by the day-2 run) | `4Ycacmw2qjAHcUxV8KnH4YMP6XB3BBAjkR4tAFhcTNnzns3nxPGgQToAsuQSHs94YJDyZ7ibw3TqaAgxY8Dw2KYq` |
-| S5 verifier on the chain's events | PASS: 8 honest accounts VALID with a chain snapshot, 4 tamper cases flagged (21 checks) | PASS day 1 (19 checks; 7 honest accounts VALID, 4 tamper cases flagged) |  |
+| S0 deploy, vault, product registration | PASS (7 checks, 15 transactions) | PASS (7 checks, 15 transactions) | `3YZuKSENoBonFTcAEUojJXxbmB1e9B59AfVSAgbSZxxAi4rL4VY3pSRDrsa9h36Vf8Q3QW4voutxAcaw2sMNmAqx` |
+| S1 config, 21 markets, rule set v1 | PASS (7 checks, 23 transactions) | PASS (7 checks, 23 transactions) | `4V33t4BcFXbyPcfBKVsGiPSjdRCVN4ZUeLh9HM74vANnqYmvjGNc7rTCoiNDrRVJrt54wJmDYnmxSizatULFXv4o` |
+| S2 trader lifecycle, day 1 | PASS (66 checks, 72 transactions) | PASS (66 checks, 72 transactions) | `5FntrpmrjQD3KKrcm8Y9d46ciYzHgjDSph8Gw4bJeGWAS3dgX971B9W2UqwFEm7xfQ7yCkwKxzDzYNM6UJD4zeiv` |
+| S2 day 2 (finalize, phase 3, third reset) | PASS (12 checks, 4 transactions; delay 60 s on the selftest build) | PASS (12 checks, 4 transactions; the real 1-day delay) | `639dRV8XYuPEAUwP4n7mgiqD9wbqDiyBJAyu3VCMxr2arZsJNd6mvo1Rd3hpz9pXz43hST5RdPW5oKbhPtNTtGws` |
+| S2 payout (heartbeat, settlement, balance) | PASS (10 checks, 6 transactions) | PASS (10 checks, 6 transactions) | `M3feMyVf4gEKXNWQV2fcmyA5ZWh7Um4sUnc4wSSZP9b6k6w48tieeinQe3YJ6t95wshfqYTJPgDBpiFtY4tg27U` |
+| S2 lock (F1 after 12 h) | PENDING (cannot run in a selftest) | PASS (1 check, 5 transactions) | `3aR7CNjVktWqH1xmUUq3QKfQZL85k9r3Z3LbtjpNQBNRTRxq3ksHc9LdW4iVyYPg48L72aKMJhQSzpQxFv1LzXGE` |
+| S3 attacks | PASS (25 checks, 11 refused transactions) | PASS (25 checks, 11 transactions) | `4jWbWZDdfnviA2cpaV7y7HBmVMiiu9GM3FZcoaMZzE9pQwJZwA2yBQGH4fVcwpzvg7r8GJYB3MT4MYTjX1hYgE1r` |
+| S4 measure | PASS (30 checks; D-01 resolved by P27) | PASS (30 checks day 1, 6 on day 2; 13 transactions) | `4Ycacmw2qjAHcUxV8KnH4YMP6XB3BBAjkR4tAFhcTNnzns3nxPGgQToAsuQSHs94YJDyZ7ibw3TqaAgxY8Dw2KYq` |
+| S5 verifier on the chain's events | PASS (8 honest accounts VALID, 4 tamper cases flagged) | PASS (day 2: 8 honest accounts VALID, 4 tamper cases flagged; 21 checks) |  |
 
-The devnet run (day 1) sent 135 transactions and spent about 7.11 SOL (rent of the two programs plus fees, from the `upgrade-authority`, the `keeper` and the small keys). All 154 checks of day 1 passed; the table of signatures is in `~/.setl8-devnet-lev/work-devnet/state.json` (public data) and the A1 story with Explorer links is `handover/devnet-demo.md`.
+The devnet run sent 150 transactions (135 on day 1, 15 on day 2) and spent about 7.25 SOL in total (rent of the two programs plus fees). All checks passed (154 on day 1); the table of signatures is in `~/.setl8-devnet-lev/work-devnet/state.json` (public data) and the A1 story with Explorer links is `handover/devnet-demo.md`.
+
+Day-2 signatures on devnet (full):
+
+| step | signature |
+|---|---|
+| touch_activity A1 (vault call) | `639dRV8XYuPEAUwP4n7mgiqD9wbqDiyBJAyu3VCMxr2arZsJNd6mvo1Rd3hpz9pXz43hST5RdPW5oKbhPtNTtGws` |
+| finalize_pass A1 (phase 3, claim queued) | `PhXjSTyGCZfQ8aceuDXwbiWsGBCppcXTGDz6iXnFB4p2aQCVsA7tEkb915dNARwnFM8Zf3CbhKpSrC6RMvpPLye` |
+| reset_account A1->A3 (ladder step 3) | `5wGBEKwqcqnqsQ9h1idqUqQN3RX7eg7rsBgAVcUgjEp8bXXWaDNQ4Spv2UYyvz3hkH7DnUSAEY4B7SoaCVta2NBr` |
+| reconcile_product | `5KNZD3DmGpiuJytqxxfQB5uo9czDVWV8Y3hPAi9SWnVbuqr8rcYS9GqiYfPcviCr2ejaxJJcCaVVHcgemF3M97JR` |
+| begin_heartbeat | `49D7EhWDwaWBnAHiw5vWVVFhJTMgCBQMeYh88LHMYQ8YPzSoRFrVT7wVLfApbDT5hZxe4n89r4QYYo7kXmC9UoP4` |
+| settle_claims A1 batch 1 | `5pJzbJEzCQF553XDF8gZbeY2zyxoHCrtMKFAPra8rSNQRNA5tNFpYAyj5Qbdwnw2gxshjbYWNQTso8B16dJaoPet` |
+| finalize_heartbeat | `3WydkoKuJ4xagSJbLz62JgRV7dfr9CxnQovrntJ8veuYEX4Yppg3ufcQHLJJ5FyfcpYjR9jut6aU1sHEbjZ2LKgh` |
+| S2-lock (F1 trades again), first | `3aR7CNjVktWqH1xmUUq3QKfQZL85k9r3Z3LbtjpNQBNRTRxq3ksHc9LdW4iVyYPg48L72aKMJhQSzpQxFv1LzXGE` |
 
 The devnet refusals (S2 and S3), each with the exact error code of the LiteSVM suite:
 
@@ -150,7 +165,7 @@ Not exercised by the run (no scenario needs them): `ban_wallet`, `cancel_pass`, 
 
 ### Devnet against `handover/cu-runtime.json` (the runtime-measured model, P27)
 
-Largest transaction of each instruction of the devnet run (day 1), against the largest shape of the same instruction in `cu-runtime.json`. Instructions with no row in `cu-runtime.json` (vault and token helpers) are omitted.
+Largest transaction of each instruction of the devnet run (days 1 and 2), against the largest shape of the same instruction in `cu-runtime.json`. Instructions with no row in `cu-runtime.json` (vault and token helpers) are omitted.
 
 | instruction | devnet CU (max) | model CU (max) | ratio | verdict |
 |---|---:|---:|---:|---|
@@ -166,10 +181,12 @@ Largest transaction of each instruction of the devnet run (day 1), against the l
 | create_ruleset | 55,297 | 58,447 | 0.95 | -5 % |
 | open_account | 92,486 | 103,181 | 0.90 | below (the model's worst key) |
 | fail_for_violation | 39,902 | 49,938 | 0.80 | below |
-| reset_account | 117,890 | 154,289 | 0.76 | below |
-| touch_activity | 24,992 | 38,590 | 0.65 | below (the day-1 call was the throttled-then-vault shape) |
+| reset_account | 128,390 | 154,289 | 0.83 | below |
+| touch_activity | 38,591 | 38,590 | 1.00 | equal (the day-1 call, 24,992, was the throttled shape) |
 
-No instruction is above its measured model x 1.20, so there is no new compute finding. The eight instructions that S4 prints as "OVER CEILING" are over the old LiteSVM-calibrated `budget.rs` ceilings, the same eight as in the selftest (finding D-02, resolved by P27: the absolute ceilings are the runtime ones). Transaction sizes on devnet are equal to or 12 to 46 bytes smaller than the model's `tx_bytes` (a different lookup of the same shapes; I did not investigate the cause), never larger. Day-2 shapes (`finalize_pass`, the settlement and heartbeat instructions of the payout leg) are added by the day-2 run.
+Day 2 added: `finalize_pass` 85,616 CU against the model's 87,115 (0.98); `touch_activity` with the vault call 38,591 against 38,590 (1.00); `reset_account` at ladder step 3 128,390 against 154,289 (0.83). The vault instructions of the payout leg have no row in `cu-runtime.json`: `reconcile_product` 8,585 CU (276 bytes), `begin_heartbeat` 5,670 CU (277 bytes), `settle_claims` of one claim 22,706 CU (515 bytes), `finalize_heartbeat` 5,645 CU (277 bytes), all far below the 200,000-unit limit.
+
+No instruction is above its measured model x 1.20, so there is no new compute finding. The eight instructions that S4 prints as "OVER CEILING" are over the old LiteSVM-calibrated `budget.rs` ceilings, the same eight as in the selftest (finding D-02, resolved by P27: the absolute ceilings are the runtime ones). Transaction sizes on devnet are equal to or 12 to 46 bytes smaller than the model's `tx_bytes` (a different lookup of the same shapes; I did not investigate the cause), never larger. 
 
 **D-01 (high; RESOLVED off-program by P27, decision 71 - see handover/backend-compute-contract.md and cu-runtime.md): the event-heavy batches are much closer to the 200,000-unit limit than the model says.** Every event the program emits through `emit_cpi!` is a self-invocation of the program; on this runtime it costs 12,539 CU INSIDE the inner call (the same number every time, for every instruction) plus the invoke itself, about 17,300 CU per additional event in total, against 10,000 to 12,000 in LiteSVM. Measured on the cluster, a `report_fail` with 3 proofs: 5 events 162,284 CU, 6 events 179,548, 7 events 196,812 (3,188 below the limit), **8 events fail with `ComputationalBudgetExceeded`** (signature in `state.json`, label `report_fail ev=8 pr=3 heavy H1`; LiteSVM: 151,284). A `post_journal` of 8 events and 3 proofs uses 186,144 CU (LiteSVM 125,290; 7% below the limit). The evaluator's `cu_estimate` (30,000 + 12,500 per event + 8,000 per proof + 40,000 for a fail) says 194,000 for the 8-event `report_fail` and lets the batch go. A batch the model accepts and the chain refuses cannot be posted unless the transaction asks for more compute: the account is stuck. Where it bites: a failing batch with commission fees (classes 2 to 5 have a commission in the launch rule set): three positions closed, three fees, the `Fail`, the `Meta` = 8 events; a forced close-all (decision 69) with three closes is 5 events and fits (162,284). **Fixes outside the program** (this prompt does not touch it): the evaluator adds `SetComputeUnitLimit(400_000)` (40 bytes: the heaviest transaction becomes 1,221 of 1,232) when its model says more than about 120,000, or limits batches to 6 events; and `cu_estimate` and the `budget.rs` ceilings are re-fitted on the cluster's runtime. A fix in the program (fewer or cheaper events) is a program change and is not planned.
 
@@ -181,7 +198,7 @@ No instruction is above its measured model x 1.20, so there is no new compute fi
 
 The chain's events DO decode into the verifier's format (every `emit_cpi!` event of the program is an inner instruction of its transaction; none of the events of S2 was lost; the log built from the chain alone gives VALID for all eight honest accounts, including a Failed + held account (C1), a violation, a veto, the forced close-all (E1), resets (B2, B3, A3) and a phase 3 account (A1)). Nothing in the verifier's formats needed to change.
 
-**Devnet result (day 1).** For each of the seven honest accounts (A1, B1, B2, B3, C1, D1, E1) the chain delivered every journal event (A1 43, B1 6, B2 28, B3 0, C1 7, D1 43, E1 51), each decoded into the verifier's format with no loss, and the account's own sequence equals the number of events; the verifier answered `VALID` against a snapshot of the chain account, both as a library and through the `setl8-verify account` command (exit 0). Four tampered copies of A1's archive were flagged: a sample dropped (`SamplesHashMismatch`), a price changed (`SamplesHashMismatch`), a signed intent submitted twice (`IntentsHashMismatch`), the last chain event left out (`SequenceGap`). F1 (mock proofs) is flagged `ProofShape` as in D-03. No decode gap on devnet.
+**Devnet result (day 2, after the third reset).** For each of the eight honest accounts (A1, B1, B2, B3, C1, D1, E1 and A3) the chain delivered every journal event (A1 49, B1 6, B2 28, B3 0, C1 7, D1 43, E1 51, A3 0), each decoded into the verifier's format with no loss, and the account's own sequence equals the number of events; the verifier answered `VALID` against a snapshot of the chain account, both as a library and through the `setl8-verify account` command (exit 0), including A1 in phase 3 after the payout was queued. Four tampered copies of A1's archive were flagged: a sample dropped (`ArchiveMissing`, `SamplesHashMismatch`, `PassInvalid`, `FalseFloorRaise`), a price changed (`ArchiveMissing`, `SamplesHashMismatch`, `PassInvalid`, `WrongLLevel`), a signed intent submitted twice (`IntentsHashMismatch`, `IntentDecode`, `PassInvalid`), the last chain event left out (`SequenceGap`, `StateMismatch`). F1 (mock proofs) is flagged `ProofShape` as in D-03. No decode gap on devnet. (Day 1 gave 7 honest accounts VALID with A1 at 43 events.)
 
 **D-03 (low): the verifier does not know the mock proof source 255.** The `localnet` build accepts source-255 proofs; the verifier's archive and proof checks do not, so an account traded with mock proofs is never VALID (`ProofShape`). The first run of the driver used mock proofs everywhere (as the prompt said) and S5 failed for that reason alone. The rehearsal therefore trades the accounts it verifies with each market's real source format (source 2, unsigned GMX tickers: the program checks only their shape, on the `localnet` build exactly as on a production build) and keeps source 255 for F1 and the junk accounts. F1's verdict is recorded: `ProofShape`.
 
@@ -205,6 +222,8 @@ The chain's events DO decode into the verifier's format (every `emit_cpi!` event
 | D-03 | low | the verifier flags source-255 proofs (`ProofShape`) | `work-*/verify/F1/chain/` |
 | D-04 | info | the decision-69 group (crossing close, forced closes, `Fail`, `Meta`) with three closes is 5 events and costs 162,284 CU: it fits; with fees it can reach 8 events | section 5 |
 | P30-1 | info | the RPC faucet of devnet is closed (error 410); `fund` used to retry for 41 minutes before giving up (fixed: it now stops at once and prints the browser-faucet instruction); funding by hand and `distribute` worked | `needs` output, `distribute` transaction `2gM9fdB99s5p...` |
+| S4-ceilings (state id) | medium | re-checked on day 2 with the same result: eight instructions are over the old LiteSVM `budget.rs` ceilings (confirm_pass 35,652 CU, `39fKFxcniD4TVzqXhW3kjazspdEhecisH3gaii6PwFkjpmuTTMHYN27jD1z6vWA6797oEH73yfyshdikU3JVyefN`, and seven more); none is above the runtime model x 1.20. It is the known D-02, resolved by P27: no new finding | `measure.md`, section 5 |
+| S5-mock-source (state id) | low | re-checked on day 2: the verifier flags F1's source-255 proofs (`ProofShape`); the localnet build accepts them on chain. It is the known D-03; all eight honest accounts (real source format) are VALID | section 6 |
 | P30-2 | info | the devnet CU of `create_market` is 7 % above the runtime model (45,102 against 42,247); every other instruction is at or below it; nothing above x1.20 | section 5 |
 
 None is a program bug that stops a scenario: D-01 is a cost the program is not designed around; the evaluator or the program must make room for it before mainnet.
@@ -215,9 +234,8 @@ None is a program bug that stops a scenario: D-01 is a cost the program is not d
 * **Mainnet RPC behaviour:** rate limits, commitment levels, priority fees, transaction landing under load, dropped transactions (the driver re-sends after 20 s and retries `TimeInFuture`, nothing more).
 * **The evaluator's hot-key signer:** here the evaluator is a key file.
 * **A second price recorder** and **real oracle sources:** the prices are the mock oracle's; the proofs are unsigned source-2 proofs with the markets' real feed ids.
-* **The vault's heartbeat payout on devnet:** the payout leg (`payout`, scenario S2-payout) is implemented and passed in the selftest; on devnet it runs after the real 1-day delay (day 2). The vault's 5-day minimum gap between cycles and a pool that is short of the queue (pro-rata payment) are not exercised: one cycle, one claim, a pool that covers it.
+* **The vault's heartbeat on devnet beyond one cycle:** one cycle, one claim, a pool that covers it. The 5-day minimum gap between cycles, a pool that is short of the queue (pro-rata payment, ratio below 10000/10000) and a claim larger than one batch are not exercised on devnet (the pure payment rule is unit-tested in the driver).
 * **Day 5 and later:** phases 4 and 5, graduation, abandonment (7 idle days), the 7-day account retention (`close_account`).
-* **The 12 h lock expiry:** scenario S2-lock runs on day 2 (the lock ends at unix second 1793493107); not yet run on devnet.
 * **Real spreads and commissions:** placeholders.
 
 ## 10. Files
