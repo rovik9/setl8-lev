@@ -40,6 +40,8 @@ struct Args {
     vault_so: Option<PathBuf>,
     lev_so: Option<PathBuf>,
     vault_commit: String,
+    vault_commit_full: String,
+    lev_commit: String,
     verify_bin: Option<PathBuf>,
     launch: PathBuf,
     only: Vec<String>,
@@ -63,6 +65,8 @@ fn parse_args() -> Result<Args, String> {
         vault_so: None,
         lev_so: None,
         vault_commit: String::new(),
+        vault_commit_full: String::new(),
+        lev_commit: String::new(),
         verify_bin: None,
         launch: PathBuf::from("config/launch.json"),
         only: Vec::new(),
@@ -87,6 +91,8 @@ fn parse_args() -> Result<Args, String> {
             "--vault-so" => a.vault_so = Some(PathBuf::from(val("--vault-so")?)),
             "--lev-so" => a.lev_so = Some(PathBuf::from(val("--lev-so")?)),
             "--vault-commit" => a.vault_commit = val("--vault-commit")?,
+            "--vault-commit-full" => a.vault_commit_full = val("--vault-commit-full")?,
+            "--lev-commit" => a.lev_commit = val("--lev-commit")?,
             "--verify-bin" => a.verify_bin = Some(PathBuf::from(val("--verify-bin")?)),
             "--launch" => a.launch = PathBuf::from(val("--launch")?),
             "--only" => a.only = val("--only")?.split(',').map(str::to_string).collect(),
@@ -192,14 +198,14 @@ fn run() -> Result<i32, String> {
             Ok(if r.st.scenarios.get("S2-payout").is_some_and(|s| s.result == "FAIL") { 1 } else { 0 })
         }
         "manifest" => {
-            let home = std::env::var("HOME").unwrap_or_default();
-            let shown = a.keys_dir.join("evaluator.json").display().to_string();
-            let shown = if !home.is_empty() && shown.starts_with(&home) { shown.replacen(&home, "~", 1) } else { shown };
-            manifest::write_manifest(&r, &a.out_dir, &shown)?;
+            let git = manifest::GitInfo { lev_commit: a.lev_commit.clone(), vault_commit: a.vault_commit_full.clone() };
+            r.add_payout_token_account();
+            manifest::write_manifest(&r, &a.out_dir, &git)?;
             println!("manifest: devnet-deployment.json and devnet-deployment.md written to {}", a.out_dir.display());
             Ok(0)
         }
         "demo" => {
+            r.add_payout_token_account();
             print!("{}", if a.markdown { demo::render_markdown(&r.st) } else { demo::render_text(&r.st) });
             Ok(0)
         }

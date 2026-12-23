@@ -203,7 +203,9 @@ if [ "$mode" = "devnet" ]; then
     distribute) need_keys; tool distribute ;;
     payout) need_keys; tool payout ;;
     demo) need_keys; tool demo "$@" ;;
-    manifest) need_keys; tool manifest --out-dir "$REPO/handover" ;;
+    manifest) need_keys
+      vshort=$(git -C "$VAULT_REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)
+      tool manifest --out-dir "$REPO/handover" --lev-commit "$(git -C "$REPO" rev-parse HEAD)" --vault-commit-full "$(git -C "$VAULT_REPO" rev-parse "$vshort")" ;;
     deploy) cmd_deploy ;;
     run) need_keys; tool run "$@" ;;
     status) need_keys; tool status ;;

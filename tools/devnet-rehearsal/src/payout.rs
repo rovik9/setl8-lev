@@ -34,6 +34,14 @@ pub fn batches<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
 }
 
 impl Rehearsal {
+    /// Puts the address of A1's trader USDC token account into the state's public addresses (in memory, for `demo` and `manifest`).
+    pub fn add_payout_token_account(&mut self) {
+        if let Ok(a) = self.acct_ref("A1") {
+            let ata = ix::ata(&a.trader, &self.usdc()).to_string();
+            self.st.addrs.insert("payout-trader-token-account".into(), ata);
+        }
+    }
+
     /// Runs the payout leg once A1's claim exists (day 2). Idempotent: a finished payout is not repeated; a cycle left open by an
     /// interrupted run is settled and finalized.
     pub fn payout(&mut self) -> Result<(), String> {
@@ -55,7 +63,7 @@ impl Rehearsal {
         Ok(())
     }
 
-    fn vault_view(&self) -> Result<vaultview::VaultState, String> {
+    pub(crate) fn vault_view(&self) -> Result<vaultview::VaultState, String> {
         let a = self.c.account(&self.vault_state()).map_err(|e| e.to_string())?.ok_or("the vault state does not exist")?;
         vaultview::parse_vault_state(&a.data).ok_or_else(|| "the vault state is not readable".to_string())
     }

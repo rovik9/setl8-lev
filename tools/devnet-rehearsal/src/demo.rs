@@ -116,7 +116,7 @@ pub fn steps(st: &State) -> Vec<Step> {
     out.push(Step {
         title: "The heartbeat and the settlement".into(),
         proves: "Anyone can run the vault's heartbeat: it reconciled the vault's books with the trading program's tally, froze the pool balances, paid the claim to the trader's token account and closed the cycle.".into(),
-        sigs: heart,
+        sigs: heart.clone(),
         addrs: [base.clone(), vec![("payout claim".into(), addr("claim-A1")), ("payout pool".into(), addr("usdc_pool"))]].concat(),
         pending: if paid { None } else { Some(day2.map_or("not yet: after day 2".to_string(), |t| format!("not yet: it exists after day 2, from {} UTC (unix second {t}) and the payout step; run `run` again then", utc(t)))) },
     });
@@ -126,8 +126,8 @@ pub fn steps(st: &State) -> Vec<Step> {
             "The payout landed in the trader's own token account: the balance rose by {} (the claim, paid in full when the pool covers the queue).",
             st.addrs.get("payout-amount").map_or("the paid amount".to_string(), |m| usdc(m))
         ),
-        sigs: vec![],
-        addrs: [base, vec![("pool funding".into(), addr("payout-pool-funding"))]].concat(),
+        sigs: heart.iter().filter(|(l, _)| l.starts_with("settle_claims")).cloned().collect(),
+        addrs: [base, vec![("trader USDC token account".into(), addr("payout-trader-token-account"))]].concat(),
         pending: if paid { None } else { Some("not yet: after the payout step".into()) },
     });
     out

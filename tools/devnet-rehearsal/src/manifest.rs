@@ -5,8 +5,10 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use crate::demo::{address_link, tx_link};
+use crate::demo::{address_link, tx_link, utc};
 use crate::rehearsal::Rehearsal;
+use crate::scenarios::POOL_SEED;
+use crate::state::State;
 use crate::vaultview;
 
 /// The localnet build the deployed programs were derived from (the frozen program).
@@ -41,8 +43,55 @@ pub fn example_signatures(sigs: &[crate::state::SigRec]) -> BTreeMap<String, Str
     out
 }
 
+/// The full commits the deployment was built from (the script passes them; 40 hex characters each).
+pub struct GitInfo {
+    pub lev_commit: String,
+    pub vault_commit: String,
+}
+
+pub fn is_full_commit(c: &str) -> bool {
+    c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The commands that reproduce the frozen localnet hash and the deployed programs.
+pub const BUILD_RECIPE: &str = "git checkout <lev_commit>; export RUSTUP_TOOLCHAIN=stable; scripts/build-test-so.sh  # prints the localnet sha256 43fdd9356c774ea343686e5f6bf781b998a01670664c2af6b8233bf97f22bc1b ; scripts/devnet-rehearsal.sh --cluster devnet build  # scratch builds of the vault (vault_commit) and of the lev program with throwaway ids and admin keys: prints the same localnet hash for the scratch build without swaps, then the sha256 and size of the two deployed .so files";
+
+/// The payout section: the claim, how the pool was funded, the trader's balance before and after, and the signatures of the payout leg.
+pub fn payout_json(st: &State, pool_available_at_begin: Option<u64>) -> Value {
+    let a = |k: &str| st.addrs.get(k).cloned();
+    let sig = |prefix: &str| st.sigs.iter().find(|s| s.ok && s.label.starts_with(prefix) && !s.label.contains("early")).map(|s| s.sig.clone());
+    let owed = a("payout-owed");
+    let paid = a("payout-amount");
+    let status = match (&owed, &paid) {
+        (Some(o), Some(p)) if o == p => "closed: paid in full",
+        (Some(_), Some(_)) => "paid down: part is still owed",
+        _ => "queued: not paid yet",
+    };
+    let funding = "test liquidity deposited into the payout pool at setup (test USDC minted by the test mint authority), plus the challenge fee splits; no further deposit was needed for the payout";
+    json!({
+        "claim": a("claim-A1"),
+        "claim_amount_micro_usdc": owed,
+        "claim_status": status,
+        "claim_detail": {"address": a("claim-A1"), "amount_micro_usdc": owed, "status": status, "paid_micro_usdc": paid},
+        "trader_balance_before_micro_usdc": a("payout-trader-before"),
+        "trader_balance_after_micro_usdc": a("payout-trader-after"),
+        "pool_funding": funding,
+        "pool_funding_detail": {"method": "setup liquidity (mint into the payout pool) plus challenge fee splits", "setup_liquidity_micro_usdc": POOL_SEED.to_string(), "pool_available_at_begin_heartbeat_micro_usdc": pool_available_at_begin.map(|v| v.to_string()), "added_for_the_payout_micro_usdc": "0"},
+        "signatures": {
+            "finalize_pass": sig("finalize_pass A1"),
+            "reconcile_product": sig("reconcile_product"),
+            "begin_heartbeat": sig("begin_heartbeat"),
+            "settle_claims": sig("settle_claims"),
+            "finalize_heartbeat": sig("finalize_heartbeat")
+        }
+    })
+}
+
 impl Rehearsal {
-    pub fn manifest_json(&self, key_file_of_evaluator: &str) -> Result<Value, String> {
+    pub fn manifest_json(&self, git: &GitInfo) -> Result<Value, String> {
+        if !is_full_commit(&git.lev_commit) || !is_full_commit(&git.vault_commit) {
+            return Err("the manifest needs the full 40-character commits of the lev and vault repositories".into());
+        }
         let st = &self.st;
         let pk = |n: &str| self.keys.pubkey(n).to_string();
         let (usdc, usdt) = (self.usdc(), self.usdt());
@@ -57,13 +106,18 @@ impl Rehearsal {
             .map(|a| json!({"name": a.name, "role": role_of(&a.name), "trader": a.trader, "challenge_id": a.challenge_id, "address": a.address, "tier": a.tier, "phase_at_open": a.phase_at_open, "created_at": a.created_at, "mock_price_proofs": a.mock}))
             .collect();
         let sigs = example_signatures(&st.sigs);
+        let pool_available = self.vault_view().ok().filter(|v| v.cycle_id > 0).map(|v| v.cycle_available_snapshot);
         let ladder = self.launch.ladder();
         Ok(json!({
             "format": "setl8-lev-trading-devnet-deployment",
             "version": 1,
+            "generated_at": utc(crate::cluster::wall_now()).replace(' ', "T") + "Z",
+            "slot": self.c.confirmed_slot().map_err(|e| e.to_string())?,
             "cluster": st.cluster,
             "genesis_hash": st.genesis,
-            "note": "The vault is the core vault with a product registry; one product is registered: lev trading. The admin keys of this deployment are throwaway keys of a rehearsal and must never be reused anywhere.",
+            "note": "The vault with a product registry, one product registered: lev trading. The admin keys of this deployment are throwaway keys of a rehearsal and must never be reused anywhere.",
+            "git": {"lev_commit": git.lev_commit, "vault_commit": git.vault_commit},
+            "build_recipe": BUILD_RECIPE,
             "programs": {
                 "vault": {"id": st.vault.id, "sha256": st.vault.sha256, "size_bytes": st.vault.size, "source_commit": st.vault_commit},
                 "lev": {"id": st.lev.id, "sha256": st.lev.sha256, "size_bytes": st.lev.size,
@@ -91,7 +145,7 @@ impl Rehearsal {
             },
             "test_mints": {"usdc": usdc.to_string(), "usdt": usdt.to_string(), "decimals": 6, "mint_authority": pk("keeper"), "note": "test stablecoins created for this rehearsal"},
             "fee_wallet": pk("keeper"),
-            "evaluator": {"public_key": pk("evaluator"), "key_file_path_for_local_devnet_use": key_file_of_evaluator},
+            "evaluator": {"public_key": pk("evaluator")},
             "admins_throwaway": {
                 "vault_admin_sl8": pk("vault-admin-sl8"), "vault_admin_rov": pk("vault-admin-rov"),
                 "lev_admin_sl8": pk("lev-admin-sl8"), "lev_admin_rov": pk("lev-admin-rov"),
@@ -99,7 +153,7 @@ impl Rehearsal {
             },
             "lookup_table": st.addrs.get("lookup-table").cloned(),
             "example_accounts": accounts,
-            "payout": {"claim": st.addrs.get("claim-A1"), "trader_balance_before_micro_usdc": st.addrs.get("payout-trader-before"), "trader_balance_after_micro_usdc": st.addrs.get("payout-trader-after"), "pool_funding": st.addrs.get("payout-pool-funding")},
+            "payout": payout_json(st, pool_available),
             "example_signatures": sigs
         }))
     }
@@ -118,7 +172,13 @@ pub fn to_markdown(j: &Value) -> String {
     let g = |p: &str| -> String { j.pointer(&format!("/{}", p.replace('.', "/"))).map(|v| v.as_str().map_or(v.to_string(), str::to_string)).unwrap_or_default() };
     let mut s = String::from("# Devnet deployment of the lev trading challenge\n\nPublic data only. Machine-readable twin: `handover/devnet-deployment.json`.\n\n");
     s.push_str("**The admin keys of this deployment are throwaway keys of a rehearsal. They must never be reused anywhere.**\n\n");
-    s.push_str("The core vault holds a product registry; one product is registered: lev trading (the leveraged-trading challenge).\n\n");
+    s.push_str("The vault with a product registry, one product registered: lev trading (the leveraged-trading challenge).\n\n");
+    line(&mut s, "generated at (UTC)", &g("generated_at"));
+    line(&mut s, "cluster slot at generation", &g("slot"));
+    line(&mut s, "lev commit", &g("git.lev_commit"));
+    line(&mut s, "vault commit", &g("git.vault_commit"));
+    line(&mut s, "build recipe", &g("build_recipe"));
+    s.push('\n');
     s.push_str("## Cluster\n\n");
     line(&mut s, "cluster", &g("cluster"));
     line(&mut s, "genesis hash", &g("genesis_hash"));
@@ -154,12 +214,24 @@ pub fn to_markdown(j: &Value) -> String {
     addr_line(&mut s, "test USDT mint", &g("test_mints.usdt"));
     addr_line(&mut s, "fee wallet (also the test mint authority)", &g("fee_wallet"));
     addr_line(&mut s, "evaluator public key", &g("evaluator.public_key"));
-    line(&mut s, "evaluator key file (local devnet use only; the file is not part of this manifest)", &g("evaluator.key_file_path_for_local_devnet_use"));
     for (k, p) in [("vault admin SL8 (throwaway)", "admins_throwaway.vault_admin_sl8"), ("vault admin ROV (throwaway)", "admins_throwaway.vault_admin_rov"), ("lev admin SL8 (throwaway)", "admins_throwaway.lev_admin_sl8"), ("lev admin ROV (throwaway)", "admins_throwaway.lev_admin_rov"), ("upgrade authority (throwaway)", "admins_throwaway.upgrade_authority")] {
         addr_line(&mut s, k, &g(p));
     }
     let alt = g("lookup_table");
     s.push_str(&format!("- address lookup table: {}\n", if alt.is_empty() || alt == "null" { "none was created by this run".to_string() } else { format!("`{alt}`") }));
+    s.push_str("\n## Payout\n\n");
+    addr_line(&mut s, "payout claim of A1", &g("payout.claim"));
+    line(&mut s, "claim amount (micro USDC)", &g("payout.claim_amount_micro_usdc"));
+    line(&mut s, "claim status", &g("payout.claim_status"));
+    line(&mut s, "trader token balance before (micro USDC)", &g("payout.trader_balance_before_micro_usdc"));
+    line(&mut s, "trader token balance after (micro USDC)", &g("payout.trader_balance_after_micro_usdc"));
+    line(&mut s, "pool funding", &g("payout.pool_funding"));
+    for k in ["finalize_pass", "reconcile_product", "begin_heartbeat", "settle_claims", "finalize_heartbeat"] {
+        let sig = g(&format!("payout.signatures.{k}"));
+        if !sig.is_empty() && sig != "null" {
+            s.push_str(&format!("- `{k}`: [{sig}]({})\n", tx_link(&sig)));
+        }
+    }
     s.push_str("\n## Example accounts\n\n| name | role | trading account | trader wallet |\n|---|---|---|---|\n");
     for a in j["example_accounts"].as_array().into_iter().flatten() {
         let (ad, tr) = (a["address"].as_str().unwrap_or(""), a["trader"].as_str().unwrap_or(""));
@@ -175,8 +247,8 @@ pub fn to_markdown(j: &Value) -> String {
     s
 }
 
-pub fn write_manifest(r: &Rehearsal, out_dir: &Path, evaluator_key_file: &str) -> Result<(), String> {
-    let j = r.manifest_json(evaluator_key_file)?;
+pub fn write_manifest(r: &Rehearsal, out_dir: &Path, git: &GitInfo) -> Result<(), String> {
+    let j = r.manifest_json(git)?;
     std::fs::write(out_dir.join("devnet-deployment.json"), serde_json::to_string_pretty(&j).map_err(|e| e.to_string())? + "\n").map_err(|e| e.to_string())?;
     std::fs::write(out_dir.join("devnet-deployment.md"), to_markdown(&j)).map_err(|e| e.to_string())?;
     Ok(())
@@ -203,12 +275,42 @@ mod tests {
     fn the_markdown_carries_the_scope_sentence_and_the_throwaway_warning_and_no_other_product() {
         let j = json!({"cluster": "devnet", "lev": {"tiers": [{"tier": 0, "account_size_usd": 2500, "price_usd": 30}], "markets": [{"id": 0, "symbol": "BTC", "address": "M"}]}, "example_accounts": [], "example_signatures": {}});
         let md = to_markdown(&j);
-        assert!(md.contains("one product is registered: lev trading"));
+        assert!(md.contains("one product registered: lev trading"));
+        assert!(!md.contains("setl8-devnet-lev") && !md.contains("key file"));
         assert!(md.contains("throwaway keys of a rehearsal"));
         let low = md.to_lowercase();
         for w in ["option", "predict", "hft", "simfunded", "sector 2", "roadmap"] {
             assert!(!low.contains(w), "{w}");
         }
+    }
+
+    #[test]
+    fn the_payout_section_carries_the_claim_the_balances_the_funding_and_the_signatures_and_no_path() {
+        let mut st = State::default();
+        for (k, v) in [("claim-A1", "CLAIM"), ("payout-owed", "200000000"), ("payout-amount", "200000000"), ("payout-trader-before", "1"), ("payout-trader-after", "200000001")] {
+            st.addrs.insert(k.into(), v.into());
+        }
+        for (l, g, ok) in [("finalize_pass A1 (early)", "EARLY", false), ("finalize_pass A1", "FIN", true), ("reconcile_product", "REC", true), ("begin_heartbeat", "BEG", true), ("settle_claims A1 batch 1", "SET", true), ("finalize_heartbeat", "FH", true)] {
+            st.sigs.push(sig(l, g, ok));
+        }
+        let p = payout_json(&st, Some(50_299_325_000));
+        assert_eq!(p["claim"], "CLAIM", "the existing key keeps its name and type");
+        assert_eq!(p["claim_status"], "closed: paid in full");
+        assert_eq!(p["claim_detail"]["amount_micro_usdc"], "200000000");
+        assert_eq!((p["trader_balance_before_micro_usdc"].as_str(), p["trader_balance_after_micro_usdc"].as_str()), (Some("1"), Some("200000001")));
+        assert_eq!(p["pool_funding_detail"]["pool_available_at_begin_heartbeat_micro_usdc"], "50299325000");
+        assert_eq!([&p["signatures"]["finalize_pass"], &p["signatures"]["begin_heartbeat"], &p["signatures"]["settle_claims"], &p["signatures"]["finalize_heartbeat"]], ["FIN", "BEG", "SET", "FH"]);
+        let text = p.to_string();
+        assert!(text.contains("test liquidity deposited into the payout pool"));
+        assert!(!text.contains("setl8-devnet-lev") && !text.contains(".json"));
+    }
+
+    #[test]
+    fn only_full_commits_are_accepted() {
+        assert!(is_full_commit("4ca958c7b958a3de2e07cc9060cf3a4a93060396"));
+        assert!(!is_full_commit("4ca958c"));
+        assert!(!is_full_commit("zca958c7b958a3de2e07cc9060cf3a4a93060396"));
+        assert!(BUILD_RECIPE.contains("43fdd935"));
     }
 
     #[test]
