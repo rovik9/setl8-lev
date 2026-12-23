@@ -1,33 +1,95 @@
-# Live evaluator host (`serve`) — status: BUILT, PASSES THE LOCAL SELFTEST JOURNEY; ON DEVNET ONLY THE READ-ONLY CHECKS WERE RUN
+# Live evaluator host (`serve`) — status: BUILT; BOTH LOCAL SELFTEST JOURNEYS PASS (43 + 71 CHECKS); ON DEVNET ONLY READ-ONLY CHECKS WERE RUN
 
-Written 14 Nov 2026 in a session that could not build or run anything. Built and run on 15 Nov 2026 (branch `live-host`).
+Written 14 and 15 Nov 2026 by hand without a compiler; built, corrected and run on 15 Nov 2026 (branch `live-host`).
 
 | What | Result | Evidence |
 |---|---|---|
-| Build, unit tests, clippy | PASS | `cargo build --release --offline`, `cargo test --release --offline --locked` (66 passed, 1 ignored, the five `serve::tests` among them), `cargo clippy --offline --locked --all-targets -- -D warnings` |
-| The whole loop on the local validator | PASS, 43 of 43 checks | `node tools/devnet-rehearsal/smoke/journey.mjs`, exit 0; full output with every signature in `handover/live-host-selftest.txt` |
-| Devnet, without a wallet | PASS (read-only) | `/health` (devnet genesis, the deployed program ids, the evaluator key equals `config.evaluator` read from the chain), `/markets`, `/tiers`, the page in a headless browser |
+| Build, unit tests, clippy | PASS | `cargo build --release --offline --locked`, `cargo test --release --offline --locked` (69 passed, 1 ignored), `cargo clippy --offline --locked --all-targets -- -D warnings` |
+| The whole loop on the local validator | PASS, 43 of 43 | `node tools/devnet-rehearsal/smoke/journey.mjs`; output with every signature in `handover/live-host-selftest.txt` |
+| Crash recovery, reject_pass, every order kind, heartbeat, two traders, second settle, long log | PASS, 71 of 71 | `node tools/devnet-rehearsal/smoke/journey2.mjs`; output in `handover/live-host-selftest-2.txt` |
+| Real prices for all 21 launch markets | PASS (public HTTP reads) | the table below; unit tests on captured answers of both venues (`src/testdata/`) |
+| Devnet, without a wallet | PASS (read-only) | `/health`, `/markets`, `/tiers`, the page in a headless browser (first run, 15 Nov) |
 | Devnet, a real wallet buying and trading | NOT RUN | needs a human wallet; steps below |
 
-What the local journey proved (a trader key generated in memory, the selftest program build with a 90 s pass delay): faucet; `open_account`
-from the transaction the host builds for the wallet (`Transaction.from` reads it: legacy, trader as fee payer, one empty signature slot);
-a signed 93-byte market order -> fill -> `post_journal` on chain about 2 s later; close above +8%; `request_advance` + `/pass` in phase 1
-(phase 2 starts) and in phase 2 (the pass waits); `/finalize` refused with 6023 `PassDelayNotElapsed`, then accepted after the delay
-(phase 3, a claim); `/settle` pays exactly 200.000000 test USDC; refusals (`BadSignature`, `BadNonce`, no fresh price after 4.5 s of feed
-silence); `kill -9` of the host with a position open and a restart (same seq and head, position there, the journal continues);
-a static-floor breach posts `report_fail` and the account shows failed.
+Both journeys were run against the final binary of this branch, each on a fresh local validator.
+
+What `journey.mjs` proves: faucet; `open_account` from the transaction the host builds for the wallet; a signed 93-byte market order
+-> fill -> `post_journal` about 2 s later; close above +8%; `request_advance` + `/pass` in phase 1 and 2; `/finalize` refused with 6023
+`PassDelayNotElapsed`, then accepted; `/settle` pays exactly 200.000000 test USDC; refusals (`BadSignature`, `BadNonce`, no fresh
+price); `kill -9` with a position open and a restart; a static-floor breach posts `report_fail`.
+
+What `journey2.mjs` proves (four traders, the localnet-only test hooks):
+
+| Path | Result |
+|---|---|
+| Crash right after `confirm_pass` landed, phase 1 | After the restart the account is in phase 2 in the evaluator and on chain, in sync, and trades. |
+| Crash right after `confirm_pass` landed, phase 2 | Evaluator frozen, chain confirmed, `/pass` answers "already confirmed", `/finalize` refused before the delay and accepted after it. |
+| Crash right after `finalize_pass` landed | Next phase started on load, the claim is back in `claims.json`, `/settle` pays +200.000000, a second `/finalize` is refused with a plain message. |
+| Crash after the decision was logged, before any transaction | The restart sends exactly one `confirm_pass`; `/pass` then answers "already confirmed". |
+| `reject_pass` | Real path: a resting limit order. The program accepts `request_advance` (it sees flat and the target), the evaluator rejects (`Other`: pending orders left) and `reject_pass` lands. Also with a crash right after it. After a cancel the same request is confirmed. |
+| Limit, stop, cancel, set-SL/TP through `POST /order` | A limit fills when the price crosses, an SL closes the position with no order sent, a stop fills when the price rises through it, a cancel removes a resting order. |
+| Heartbeat batch | With `SETL8_LIVE_HEARTBEAT_SECS=10`: the chain seq grows with a position open and no order sent, twice. |
+| Two traders interleaved | Both in sync; one breaches the static floor and fails, the other stays active and closes. |
+| Second `/settle` inside the vault's 5-day gap | HTTP 409 with a plain message (vault error 6027 `HeartbeatTooEarly`); the claim stays in `claims.json`; nothing paid; the same answer again. |
+| Restart with a long log | A position held 602 s: 560 log lines, 33,522 bytes; the first `GET /account` after the restart took 46 ms. |
+
+Test hooks (refused unless the cluster is the local validator): `SETL8_LIVE_CRASH_AFTER=decision|confirm_pass|reject_pass|finalize_pass`
+exits the process at that point with code 86; `SETL8_LIVE_HEARTBEAT_SECS` shortens the 300 s heartbeat.
+
+## Prices (decisions 50, 55, 56)
+
+Each market is priced by its own launch source. `SETL8_LIVE_PRICE_URL` set = one stub endpoint for every market (the selftests).
+
+- **Source 2, GMX** (`https://arbitrum-api.gmxinfra.io`): `/tokens` answers `{"tokens":[{symbol,address,decimals}]}`; `/prices/tickers`
+  answers a list of `{tokenSymbol, tokenAddress, minPrice, maxPrice, updatedAt, timestamp}`. Price = mean of min and max divided by
+  `10^(30 - decimals)` (the probe's formula A). The join is by token ADDRESS, not by symbol. The nine launch symbols are spelled on the
+  venue exactly as in `config/launch.json` (BTC, ETH, SOL, GOLD, SILVER, WTIOIL, BRENTOIL, SPY, QQQ). Checked against Coinbase spot on
+  15 Nov: BTC 64,539 vs 64,554, ETH 1,812.6 vs 1,813.1, SOL 71.370 vs 71.39 (2 to 3 basis points apart: a different venue, the same scale).
+- **Source 4, Hyperliquid `xyz` dex** (`metaAndAssetCtxs` with `dex: "xyz"`): `[ {universe:[{name}]}, [ {oraclePx, markPx, midPx} ] ]`,
+  names WITH the prefix (`xyz:AAPL`). The price is `oraclePx` only (decision 50: never the book mid or `markPx`); the hand-written
+  fallback to `midPx` was removed.
+
+`GET /markets` now gives every market `in_session` and `state`: `live`, or the reason it cannot be traded. Devnet host, Sunday
+15 Nov 2026 16:45 UTC:
+
+| id | symbol | source | price (USD) | in session | state |
+|---|---|---|---|---|---|
+| 0 | BTC | 2 | 64697.5279 | yes | live |
+| 1 | ETH | 2 | 1816.3042 | yes | live |
+| 2 | SOL | 2 | 71.4761 | yes | live |
+| 3 | GOLD | 2 | 3842.5350 | no | closed session |
+| 4 | SILVER | 2 | 47.7750 | no | closed session |
+| 5 | WTIOIL | 2 | 87.5650 | no | closed session |
+| 6 | BRENTOIL | 2 | 93.3150 | no | closed session |
+| 7 | SPY | 2 | 750.8250 | no | closed session |
+| 8 | QQQ | 2 | 673.8650 | no | closed session |
+| 9 | xyz:JP225 | 4 | 60601.0000 | no | closed session |
+| 10 | xyz:KR200 | 4 | 803.8400 | no | closed session |
+| 11 | xyz:AAPL | 4 | 356.1500 | no | closed session |
+| 12 | xyz:AMD | 4 | 521.3500 | no | closed session |
+| 13 | xyz:AMZN | 4 | 263.1200 | no | closed session |
+| 14 | xyz:GOOGL | 4 | 291.9900 | no | closed session |
+| 15 | xyz:META | 4 | 633.5700 | no | closed session |
+| 16 | xyz:MSFT | 4 | 519.4700 | no | closed session |
+| 17 | xyz:NFLX | 4 | 61.6230 | no | closed session |
+| 18 | xyz:NVDA | 4 | 160.6900 | no | closed session |
+| 19 | xyz:PLTR | 4 | 164.3100 | no | closed session |
+| 20 | xyz:TSLA | 4 | 387.1800 | no | closed session |
+
+All 21 markets have a price from their venue. Eighteen were outside their launch session (a Sunday), so only BTC, ETH and SOL were
+tradable at that moment. Not checked: the eighteen during their sessions.
 
 What was assumed when the code was written, and what turned out:
 
 | Assumption | Outcome |
 |---|---|
-| The code compiles | It did, as written. One clippy finding fixed (`is_multiple_of`). |
-| `PASS_REQUESTED = 1`, `PASS_CONFIRMED = 2` | Correct; now imported from `setl8_lev_trading::constants` (they are public). |
-| Evaluator and `Rehearsal` signatures and visibility | All correct as used; nothing changed. |
-| `ureq` 2.x `send_json` / `into_json` | Correct (the price stub and the real endpoint both answer). |
-| The wallet transaction deserializes with `solanaWeb3.Transaction.from` | Correct (checked in the journey for `open_account` and `request_advance`). |
-| A batch may need more than 200,000 CU | Not in this run: `post_journal` at most 82,551 CU, `report_fail` 131,861 CU (the measured worst cases in `cu-runtime.json` are also below 200,000). No compute-budget instruction was added. |
-| The price proofs with each market's real source are accepted | Yes on the local build (source 2 for BTC, `SETL8_LIVE_MOCK_PROOFS` not set). |
+| The code compiles (both hand-written rounds) | It did, both times. One clippy finding in round one. |
+| `PASS_REQUESTED = 1`, `PASS_CONFIRMED = 2` | Correct; imported from `setl8_lev_trading::constants`. |
+| The crash-gap reconcile | Correct as written: every crash point recovers (table above). No change was needed. |
+| GMX `/tokens` and `/prices/tickers` shapes, the decimals formula, the symbols | Correct. Changed: the join is now by token address; a symbol listed twice is refused. |
+| Hyperliquid universe names, `oraclePx` | Names correct (`xyz:` prefix). Changed: no fallback to `midPx`; a delisted market has no price. |
+| A second payout cycle inside the gap gives a clear error | It gave the raw program error text. Changed: a plain message naming the 5-day gap; nothing else is sent. |
+| A batch may need more than 200,000 CU | Not seen: `post_journal` at most 82,551 CU, `report_fail` 131,861 CU in the first run. |
 
 How to run it:
 
@@ -35,17 +97,19 @@ How to run it:
 # local (no devnet, no wallet); COPYFILE_DISABLE=1 is needed on this Mac or the validator refuses its own genesis archive
 COPYFILE_DISABLE=1 scripts/devnet-rehearsal.sh selftest start
 scripts/devnet-rehearsal.sh selftest run --only S0,S1      # the vault, the config, the markets, the rule set: `serve` needs them
-node tools/devnet-rehearsal/smoke/journey.mjs               # starts its own price stub and its own `serve`, about 4 minutes
+node tools/devnet-rehearsal/smoke/journey.mjs               # about 4 minutes
+scripts/devnet-rehearsal.sh selftest stop                   # journey2 needs a FRESH validator (its first /settle must be the vault's first cycle)
+COPYFILE_DISABLE=1 scripts/devnet-rehearsal.sh selftest start && scripts/devnet-rehearsal.sh selftest run --only S0,S1
+node tools/devnet-rehearsal/smoke/journey2.mjs              # about 10 minutes
 scripts/devnet-rehearsal.sh selftest stop
 
 # devnet
 scripts/devnet-rehearsal.sh --cluster devnet serve          # then open http://127.0.0.1:8797/
 ```
 
-With the demo stack: `~/Documents/setl8-integration/demo-up.sh live-host` starts only this host (pid and start identity recorded, the
-RPC URL never printed or stored), `demo-down.sh live-host` stops it, `demo-up.sh status` and `demo-preflight.sh` show it (INFO). The
-front shows an external link "Live devnet terminal" on `/my-account` and in the landing footer only when it is built or started with
-`VITE_LIVE_HOST_URL=http://127.0.0.1:8797/`.
+With the demo stack: `~/Documents/setl8-integration/demo-up.sh live-host` starts only this host, `demo-down.sh live-host` stops it,
+`demo-up.sh status` and `demo-preflight.sh` show it. The front (branch `live-host-link`) shows an external link "Live devnet terminal"
+on `/my-account` and in the landing footer only when it is built or started with `VITE_LIVE_HOST_URL=http://127.0.0.1:8797/`.
 
 If `cargo build --offline` says "failed to download": cargo cleaned its crate cache. Build with the directory source the script's
 `build` command makes: `--config 'source.crates-io.replace-with="vendored-local"' --config "source.vendored-local.directory=\"$HOME/.setl8-devnet-lev/vendor-tools\""`.
@@ -87,24 +151,24 @@ stored account with the evaluator after every post). The programs are untouched.
 
 ## Honest limits (say these out loud when showing it)
 
-1. Prices are real Hyperliquid mid prices from one public endpoint. The on-chain `PriceProof` is not a signed oracle update: the
-   deployed devnet build checks its shape only. Markets whose launch symbol is not a Hyperliquid coin have no price here and cannot trade.
+1. Prices are real public prices from each market's launch source (GMX tickers, the Hyperliquid xyz oracle price), fetched by plain
+   HTTP once a second while a page or an account needs them. The on-chain `PriceProof` is NOT a signed oracle update: the deployed
+   devnet build checks its shape only.
 2. The server has no login and signs with the evaluator and keeper keys. It refuses to bind anything but loopback. Devnet only.
 3. An account whose journal already has entries this server did not write (seq > 0 with no local log) cannot be adopted.
-4. The input log grows while a position is open (a few lines per second). No rotation yet.
-5. One process, one thread: a slow RPC call blocks every account for that time. Fine for a handful of accounts, not for 1,000.
-6. Only market and close orders are on the page. The server accepts every intent kind the evaluator accepts.
-7. The vault heartbeat has a fixed 5-day minimum gap on chain, so `Settle` works at most once per 5 days on devnet.
-8. Recovery replays the whole log through the evaluator on first access of an account; a long log makes that first access slow.
-9. Found on 15 Nov: the evaluator reads a price that has not changed for a market's `max_age_secs` (15 s for BTC) as a closed market
-   and refuses orders (`MarketClosed`). BTC, ETH and SOL move every second on the feed; a quiet market would stop trading here.
-10. On devnet (15 Nov) the feed has a price for BTC, ETH and SOL only. The other 18 launch symbols (GOLD, SILVER, WTIOIL, BRENTOIL, SPY,
-    QQQ and the twelve `xyz:` symbols) have none and cannot be traded on this host.
-11. Not handled, not tested: the host dies after `confirm_pass` or `finalize_pass` landed on chain but before its log line was written.
-    After a restart the evaluator of that account is still frozen in the old phase while the chain moved on; the account cannot trade
-    here again. (A kill with a position open, and between orders, is tested and recovers.)
-12. Not tested: `reject_pass` through `/pass`, limit/stop/cancel/set_sl_tp orders, the 5-minute heartbeat batch, more than one account
-    at once, a second `Settle`, and everything a real wallet extension does (Phantom's `signMessage` and `signAndSendTransaction`).
+4. The input log grows by about one line a second while a position is open (560 lines in 10 minutes). No rotation yet. Loading replays
+   the whole log: 46 ms for those 10 minutes; a position held for days was not measured.
+5. One process, one thread: a slow RPC or price call blocks every account for that time. Tested with four accounts, not with many.
+6. Only market and close orders are on the page. Limit, stop, cancel and set-SL/TP work through `POST /order` (tested) but have no buttons.
+7. The vault allows one payout cycle per 5 days on chain. A second `Settle` inside the gap answers with a plain message and the claim
+   stays queued.
+8. The evaluator reads a price that has not changed for a market's `max_age_secs` (15 s for BTC) as a closed market and refuses orders,
+   and it refuses orders outside a market's launch session. A quiet or closed market shows its last price and its `state` says why.
+9. Crash recovery covers a kill at any point of the pass flow and with a position open (tested). Not covered: a damaged or deleted log
+   file, and two host processes on the same account at once (nothing prevents a second process from being started on another port).
+10. The trader cancelling a request (`cancel_pass`) while a decision is open is handled in `reconcile` but was not tested.
+11. Not tested: everything a real wallet extension does (Phantom's `signMessage` and `signAndSendTransaction`), any purchase, order or
+    journal post on devnet, the 18 non-crypto markets during their sessions, phase 5 to graduation, `hold_account`.
 
 ## The human steps on devnet (not run yet: they need a wallet)
 

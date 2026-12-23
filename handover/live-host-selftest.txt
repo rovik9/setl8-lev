@@ -1,75 +1,75 @@
 # Live evaluator host: local selftest journey, 15 Nov 2026 (local solana-test-validator, no devnet, no wallet)
-# Command: node tools/devnet-rehearsal/smoke/journey.mjs   (after: scripts/devnet-rehearsal.sh selftest start; selftest run --only S0,S1)
-# Exit code 0. Driver at commit 24094de plus the smoke scripts. Program: the selftest build (minimum pass delay 60 s; configured delay 90 s).
-# Public data only: addresses and signatures of a local validator ledger; the trader key was generated in memory and never printed.
+# Command: node tools/devnet-rehearsal/smoke/journey.mjs   (after: scripts/devnet-rehearsal.sh selftest start; selftest run --only S0,S1 on a fresh validator)
+# Exit code 0. Program: the selftest build (minimum pass delay 60 s; configured delay 90 s). The final driver binary of this branch.
+# Public data only: addresses and signatures of a local validator ledger; trader keys were generated in memory and never printed.
 
-[   0.0s] trader DXoUPiaPak9HRsqBsn4egT7Z1sGQ2S8Ru2HnpKJ1LFZN (generated for this run, in memory only)
+[   0.0s] trader GJbKjGhzMb4wTbmLmMkxK3BAHubLcfbyeXv4NYprisAP (generated for this run, in memory only)
 [   0.1s]   [stub] price-stub: http://127.0.0.1:8798/ BTC 100000
 [   0.1s]   [serve] serve: live evaluator host on http://127.0.0.1:8797/ (cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7)
 [   0.1s]   [serve] serve: open http://127.0.0.1:8797/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.
 [   0.6s] PASS  GET /health: cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, vault qmeDsSeK7eFSU8aNoqLFJxZstoMA3EgMrcsuMFjsF2Z, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7
-[   0.6s] PASS  GET /markets: BTC mid 100000000000000000 (1e-12 USD) from the stub; 20 markets without a price
+[   0.6s] PASS  GET /markets: BTC mid 100000010000000000 (1e-12 USD) from the stub; 20 markets without a price
 [   0.6s] == 1. faucet
-[   1.4s] PASS  POST /faucet [5tVXDsjj3zA6KNq1WGyMTwDnGZysEsVQ7r365NZGt2vuWjfN38VpCXS8x4GTa9nmWg6nEY2V3vezoYyKL3f9JUdj]; GET /wallet: 1000.000000 test USDC, 0.05 SOL
+[   1.4s] PASS  POST /faucet [52xicWTM2MvwFm3UrEBnwcAG15WDDs3e3DXxkcxaMY4e96bF6aSLSmi3jXZfJwXtnL5fzweRZNsKzNnWCn26Px6H]; GET /wallet: 1000.000000 test USDC, 0.05 SOL
 [   1.4s] == 2. purchase
-[   1.5s] PASS  GET /tiers: 10 sizes, fee 40 bps
+[   1.4s] PASS  GET /tiers: 10 sizes, fee 40 bps
 [   1.5s] PASS  open_account ($2500 account, 30.120000 test USDC): Transaction.from() reads a legacy transaction with the trader as fee payer and one empty signature slot
-[   1.7s] PASS  open_account ($2500 account, 30.120000 test USDC): confirmed on chain [3ooyHj4dfhkMADvhVHiBg7QcsxywkUMpcMLFjfQzGJVuqi7fkEmVo7zuAGxBHwyxNRQ7MzUb1mT2sVZ4H7b1T2Eh]
-[   1.7s] PASS  GET /wallet lists account 3JsVAFX76v8uU6XbGjh9SSkUhsifonhy3UAkDsyt5MUw (challenge 0); 969.880000 test USDC left
-[   1.8s] PASS  GET /account: seq 0, in sync, phase 1, active
-[   1.8s] == 3-4. phase 1: a signed market buy, the journal, the close above the target
-[   1.9s] PASS  phase 1: market buy 0.1 BTC accepted (nonce 1)
-[   4.1s] PASS  phase 1: position visible and chain in sync after 2.2s (within 10 s): qty 100000, entry 100010010001000000, seq 3
-[   4.1s] PASS  phase 1: post_journal of the fill [5pGKNdvpZXYpLiH2GFWYKFCkoEBboQjmYqDHEssU62PfbnmyK8HX9vjdcGjZGUTsGg5dWFn6tQQajnPegnHAJFAD]
-[   4.1s] holding 50 s (the quick-trade window is 45 s) ...
-[  54.1s] price moved 100000 -> 102400.00
-[  57.2s] PASS  phase 1: close accepted (nonce 2)
-[  59.1s] PASS  phase 1: flat, in sync at seq 9; closed balance 2733.928002 (+233.928002, target +200.000000) [BZY7125zBZNzNECJWz6LtARoAY4Brp5syAiyab6GJsUo8A4pPH8LzBQwBDSNR6JTPzuAuoTdXDWsGQYomWhFYka]
-[  59.1s] == 5. phase 1: request_advance from the wallet, the evaluator's decision
-[  59.2s] PASS  phase 1: request_advance: Transaction.from() reads a legacy transaction with the trader as fee payer and one empty signature slot
-[  59.4s] PASS  phase 1: request_advance: confirmed on chain [2WfTKRGmdYpV28uD48xwQ4WcjYyyEBxhJVEd83e37yieyuygviGq1RHHBHJjaW59LePzTidzfqzhUjL4Nw5v4UJR]
-[  63.2s] PASS  phase 1: POST /pass -> confirmed
-[  63.2s] PASS  phase 2 on chain and in the evaluator; balance back to 2500.000000 [confirm_pass 2jq9oY4tGd8qhZtiEzbLNetwBYqJDdNMoMSVpXpSdXtNXrjZyYCkguddk3N5uYdLmDab7s7iHK1s2Yi1M6tKMaza]
-[  63.2s] == 6. phase 2: the same again, then the pass delay
-[  63.4s] PASS  phase 2: market buy 0.1 BTC accepted (nonce 3)
-[  65.1s] PASS  phase 2: position visible and chain in sync after 1.8s (within 10 s): qty 100000, entry 102410240000000000, seq 12
-[  65.1s] PASS  phase 2: post_journal of the fill [5UibRER81QdMNfVzqfPcwh5rkjnV31NpFGtf225UYFhi6Vw5kg6BqrwBzCbk1UudqxV4GAzd5rtb4taYTvvNA2DG]
-[  65.1s] holding 50 s (the quick-trade window is 45 s) ...
-[ 115.1s] price moved 102400 -> 104857.60
-[ 118.2s] PASS  phase 2: close accepted (nonce 4)
-[ 120.1s] PASS  phase 2: flat, in sync at seq 19; closed balance 2739.542276 (+239.542276, target +200.000000) [38S6sBZ2CgH9Gx1N1o35M3HH4TS27J8hsQRgUYWTWZtRtKFcvEUiCaUD7CuCvABVpztXhz86CiLdvHqdH8Ecfj5t]
-[ 120.2s] PASS  phase 2: request_advance: Transaction.from() reads a legacy transaction with the trader as fee payer and one empty signature slot
-[ 120.4s] PASS  phase 2: request_advance: confirmed on chain [35dq6eVNJUdv9uMM7diyahvYehG88ohbLgTwAvwAGiVY7iUwehrzDbXUTFkQG8Q6FwnBbPhne8A7vGNRnLfhZGVT]
-[ 124.1s] PASS  phase 2: POST /pass -> confirmed
-[ 124.1s] PASS  the pass is confirmed and waits out the delay (pass_pending 2, proposed at 1794743057); note: the pass waits out the pass delay; then press Finalize
-[ 124.9s] PASS  POST /finalize 1 s after the confirmation is refused: HTTP 409 finalize_pass live-3JsVAFX7: rpc sendTransaction: Transaction simulation failed: Error processing Instruction 0: custom program error: 0x1787 {"InstructionError":[0,{"Custom":6023}]} Program HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY invoke [1] | Program log
-[ 124.9s] PASS  the refused finalize changed nothing (still phase 2, pass waiting, evaluator frozen, not ended)
-[ 124.9s] waiting out the pass delay ...
-[ 218.0s] PASS  POST /finalize succeeds 94 s after the confirmation: phase 3, claim 6UjjSDUA5G2coQn7Yr2TiNnfBcqHPRZVPEJJFeRQzC4M [2VqK8eyZZAy4ZfeJWs4ckf1Yrejg4ow11fhNXkhHP5R4kf2877k67TQKJ4Pzoky9Dk8CGKkiSmXSj8Z48Xspjk21]
-[ 218.0s] PASS  phase 3 on chain and in the evaluator, unfrozen, in sync
-[ 218.0s] == 7. payout
-[ 221.6s]    reconcile_product [bg4VqypLfCwShBTUsSH31GrZvRyTupjqX8qVWdeqvtQxKvp3F8oNGQtxHV9Ns8rBEso5nZTQba7uEkL22J48uqm]
-[ 221.6s]    begin_heartbeat [64fCjrVhJWc7raHrgEodGGmJ3cVUgbARoGDmH1G9pjV6Y4GhqGdSjifhqQ6r6aYkNt8rhsATgpHHtJnZ1x7XqXXh]
-[ 221.6s]    settle_claims [5Huqy7ETFRjktEMPxWVz2YbF6F6tszjfypRko9ACMUnHSMYnXFhTx66TmP5fEGUAbRy3rsW3K8P6MK4tyRQN7LMq]
-[ 221.6s]    finalize_heartbeat [58BeKVHpkYH6tzB8wyTVsmsctofss7yY2obQYr5dQvmUs9ggeZoEoU5XPFHWfCxLVsp6cGAUF2KLod8F2vhyBoN4]
-[ 221.6s] PASS  POST /settle: 1 claim, owed 200.000000; the trader's test USDC 969.880000 -> 1169.880000 (+200.000000, expected +200.000000)
-[ 221.6s] == 8. refusals (phase 3)
-[ 221.7s] PASS  an order signed by another key: HTTP 422 the evaluator refused the order: BadSignature
-[ 221.9s] PASS  a reused nonce (4): HTTP 422 the evaluator refused the order: BadNonce
-[ 226.4s] PASS  an order after 4.5 s without a price: HTTP 503 no fresh price for this market right now; the order was not accepted
-[ 226.5s] PASS  none of the three refused orders left a position or used a nonce
-[ 226.5s] == 9. recovery: the host is killed with a position open
-[ 226.6s] PASS  market buy accepted (nonce 5)
-[ 229.1s] serve killed (SIGKILL) at seq 22, head c81642a70bcd5540…; starting it again
-[ 232.2s]   [serve] serve: live evaluator host on http://127.0.0.1:8797/ (cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7)
-[ 232.2s]   [serve] serve: open http://127.0.0.1:8797/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.
-[ 232.7s] PASS  after the restart: seq 22 and head c81642a70bcd5540… as before, in sync
-[ 232.7s] PASS  the position is still there (qty 100000, entry 104868095761000000), next nonce 6
-[ 232.9s] PASS  close accepted after the restart (nonce 6)
-[ 235.1s] PASS  the journal continues: seq 22 -> 25, in sync, balance 2493.707542 [4Rx26MhA3JHrX8MXVQoue5qHYxRGAJQF3GHvX4StkNypfKkwbxhKAdAdp59r5DxXnJWDmL2D6NTmnhAs8rTrNWoq]
-[ 235.1s] == 8d. a losing trade that breaks the static floor
-[ 235.2s] PASS  market buy accepted (nonce 7)
-[ 237.1s] price moved 104857.6 -> 101711.87
-[ 240.1s] PASS  the account shows failed: evaluator "failed: StaticFloor", chain status 1, balance 2172.937451, in sync [report_fail hW5FGuLyn2AMQBmCvHxL94EoB8qG7E5EuGmifpsRwoSfySgprd8kGJstqVFQweLH7BtLz12uhKWgVJ34Y8jmKiG]
-[ 240.2s] PASS  an order on the failed account is refused: HTTP 422 the evaluator refused the order: AccountEnded
-[ 240.2s] == result: 43 of 43 checks passed
+[   1.8s] PASS  open_account ($2500 account, 30.120000 test USDC): confirmed on chain [45GdzCSMxX26VYGUSresXCpNUgRWe2Ej9ajyMFwU6q9hDQDii6Koh66YpCvdtxc9Ry8gxtxAewAD8bhz44xhpFW4]
+[   1.9s] PASS  GET /wallet lists account 7YesaPdc4tjFA1rWTq7Hh1Cin6ELG4p3SiR6HdVLLxeF (challenge 0); 969.880000 test USDC left
+[   1.9s] PASS  GET /account: seq 0, in sync, phase 1, active
+[   1.9s] == 3-4. phase 1: a signed market buy, the journal, the close above the target
+[   2.1s] PASS  phase 1: market buy 0.1 BTC accepted (nonce 1)
+[   4.8s] PASS  phase 1: position visible and chain in sync after 2.7s (within 10 s): qty 100000, entry 100010010001000000, seq 3
+[   4.8s] PASS  phase 1: post_journal of the fill [3ArGaG3KXAT41TSWeEQLT7KpMaN3mtkfhuBwN8GSRTggPaJgXkSRk8PagPyjjSeGoHatXyKM4vEjtQ4r6stJX4Nw]
+[   4.8s] holding 50 s (the quick-trade window is 45 s) ...
+[  54.8s] price moved 100000 -> 102400.00
+[  57.8s] PASS  phase 1: close accepted (nonce 2)
+[  59.8s] PASS  phase 1: flat, in sync at seq 9; closed balance 2733.928002 (+233.928002, target +200.000000) [2dvzAkUgL3ok5NAaGtWSDuTzj6rDnCHvnRA3ynVNCe5JTMBvfNaqgUAgcBUG51zhmRTeaD7AY2oRcZjLV5B2kAm]
+[  59.8s] == 5. phase 1: request_advance from the wallet, the evaluator's decision
+[  59.8s] PASS  phase 1: request_advance: Transaction.from() reads a legacy transaction with the trader as fee payer and one empty signature slot
+[  60.2s] PASS  phase 1: request_advance: confirmed on chain [5DbSh5wP91pCGeAB9dVpwn8S3if5wW6xhdy9CqgH2SCiuEpyixSHpMxYRXqk1wid4P19Xzit85VPvgCZ9LDvAGup]
+[  64.0s] PASS  phase 1: POST /pass -> confirmed
+[  64.0s] PASS  phase 2 on chain and in the evaluator; balance back to 2500.000000 [confirm_pass 5Ydm4LQNE9VHSbV3Np4W5TZnAaCzuCatU9P6wB1GhLVZReQwHbEYd1T78mNze5tRzvic6KBJCwKH6q4vB4HHUAfs]
+[  64.0s] == 6. phase 2: the same again, then the pass delay
+[  64.2s] PASS  phase 2: market buy 0.1 BTC accepted (nonce 3)
+[  66.8s] PASS  phase 2: position visible and chain in sync after 2.6s (within 10 s): qty 100000, entry 102410250001000000, seq 12
+[  66.8s] PASS  phase 2: post_journal of the fill [4f8Xfsp9zXLyLK2scM2RDQQBYXYEcgXjD1hMopJQGdmSKv4VfCh8UbDWb7G3JRwkBLWCKAsptCyzBhaMzMvfLXX9]
+[  66.8s] holding 50 s (the quick-trade window is 45 s) ...
+[ 116.8s] price moved 102400 -> 104857.60
+[ 119.8s] PASS  phase 2: close accepted (nonce 4)
+[ 121.8s] PASS  phase 2: flat, in sync at seq 18; closed balance 2739.542274 (+239.542274, target +200.000000) [2292dPo73BXcPbZfnwQyHFp9qrtUDuMGPyeSQ7W4ycZKUQZxZRJGDEvwbi9BvfE9nAnFA41azmf2nrgt4Lv4HEvb]
+[ 121.8s] PASS  phase 2: request_advance: Transaction.from() reads a legacy transaction with the trader as fee payer and one empty signature slot
+[ 122.3s] PASS  phase 2: request_advance: confirmed on chain [4qRTrFnqRqFNnBeSfhxzV8aam9beeGXAcyxiDo1Zv2A2qcRPURKXeyPQ7tHPYbgjT2MuYs4fJbJ5WE52KfX6qDwJ]
+[ 126.1s] PASS  phase 2: POST /pass -> confirmed
+[ 126.1s] PASS  the pass is confirmed and waits out the delay (pass_pending 2, proposed at 1794761301); note: the pass waits out the pass delay; then press Finalize
+[ 126.9s] PASS  POST /finalize 1 s after the confirmation is refused: HTTP 409 finalize_pass live-7YesaPdc: rpc sendTransaction: Transaction simulation failed: Error processing Instruction 0: custom program error: 0x1787 {"InstructionError":[0,{"Custom":6023}]} Program HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY invoke [1] | Program log
+[ 126.9s] PASS  the refused finalize changed nothing (still phase 2, pass waiting, evaluator frozen, not ended)
+[ 126.9s] waiting out the pass delay ...
+[ 221.0s] PASS  POST /finalize succeeds 95 s after the confirmation: phase 3, claim BKvFzsLxkLrUqwwPsaand2XUkoNyMXtDq5zJKYcCYt1e [3FD1NuApF2f5UtbBErWTTtkUcVtgBGJNryRgdrrbGHradHPQBZjz2i86N1FtFxdqErHkFH5VNxD1zvUD6H9T4fvP]
+[ 221.0s] PASS  phase 3 on chain and in the evaluator, unfrozen, in sync
+[ 221.0s] == 7. payout
+[ 224.6s]    reconcile_product [3oG3WDaB3xa3Eu1YWZS4DeMCzytaGLTC5Mbyq5VexdxmTWLiBSQgBPhBxkWjXCecPJu7a3yyrkuSbLNf7QgecpLq]
+[ 224.6s]    begin_heartbeat [23ZWLRu9oezeeBG2GKLamcANXCHomvRvoBfXEZZmFiheTXjE9NC4MWQENuPv9rP64sQYU3zznyxV7NUwDoeTajfT]
+[ 224.6s]    settle_claims [kbQTV9PPNCDEi34VX1RuoxmyW1MEEShYYQZKeH2AzqqAbVpPG5krGFPhsbgJWjEdbGMZv5gGWWgZ3L5K5amrUUV]
+[ 224.6s]    finalize_heartbeat [XtyA5XrnCijwPToFVtmcoVZNcGT5afN7mZwKaHoUAyb8YyiuYW25Ax2pQ4vo1WQS3sxz1YyWi3XWe6rptVSCkzA]
+[ 224.6s] PASS  POST /settle: 1 claim, owed 200.000000; the trader's test USDC 969.880000 -> 1169.880000 (+200.000000, expected +200.000000)
+[ 224.6s] == 8. refusals (phase 3)
+[ 224.7s] PASS  an order signed by another key: HTTP 422 the evaluator refused the order: BadSignature
+[ 224.9s] PASS  a reused nonce (4): HTTP 422 the evaluator refused the order: BadNonce
+[ 229.4s] PASS  an order after 4.5 s without a price: HTTP 503 no fresh price for this market right now; the order was not accepted
+[ 229.5s] PASS  none of the three refused orders left a position or used a nonce
+[ 229.5s] == 9. recovery: the host is killed with a position open
+[ 230.2s] PASS  market buy accepted (nonce 5)
+[ 232.8s] serve killed (SIGKILL) at seq 21, head 1e41b3d5f01a7d96…; starting it again
+[ 235.9s]   [serve] serve: live evaluator host on http://127.0.0.1:8797/ (cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7)
+[ 235.9s]   [serve] serve: open http://127.0.0.1:8797/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.
+[ 236.4s] PASS  after the restart: seq 21 and head 1e41b3d5f01a7d96… as before, in sync
+[ 236.4s] PASS  the position is still there (qty 100000, entry 104868095761000000), next nonce 6
+[ 236.5s] PASS  close accepted after the restart (nonce 6)
+[ 238.8s] PASS  the journal continues: seq 21 -> 24, in sync, balance 2493.708542 [32ai11hZvF87TfUCAhqrB31EwxczPoYLBkEizVN4Sc7VuQnRBjtgR1gd9cpRTvKeMPjHD9QDm9ZHrKFcBAYdK82T]
+[ 238.8s] == 8d. a losing trade that breaks the static floor
+[ 238.9s] PASS  market buy accepted (nonce 7)
+[ 240.8s] price moved 104857.6 -> 101711.87
+[ 243.8s] PASS  the account shows failed: evaluator "failed: StaticFloor", chain status 1, balance 2172.938450, in sync [report_fail X5kxEYU8v9vzVRHR6Pr25gTBQvHsbbZXjWP86QVPtvDDwm2XDF5y7cpbJ6ZEesaX4uox7pLqaCDQvgu81zThw31]
+[ 243.9s] PASS  an order on the failed account is refused: HTTP 422 the evaluator refused the order: AccountEnded
+[ 243.9s] == result: 43 of 43 checks passed

@@ -1,0 +1,62 @@
+{
+ "tokens": [
+  {
+   "symbol": "ETH",
+   "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+   "decimals": 18
+  },
+  {
+   "symbol": "BTC",
+   "address": "0x47904963fc8b2340414262125aF798B9655E58Cd",
+   "decimals": 8,
+   "synthetic": true
+  },
+  {
+   "symbol": "SOL",
+   "address": "0x2bcC6D6CdBbDC0a4071e48bb3B969b06B3330c07",
+   "decimals": 9
+  },
+  {
+   "symbol": "XAUT",
+   "address": "0xcF558864c6B130Ce76d20641D008ebd4871eDED0",
+   "decimals": 6,
+   "synthetic": true
+  },
+  {
+   "symbol": "GOLD",
+   "address": "0xc48d782c5C54157d37d2Fa4E6BA27E8cf57Da956",
+   "decimals": 18,
+   "synthetic": true
+  },
+  {
+   "symbol": "SILVER",
+   "address": "0xE41902f9aD379A8CC34A34efa00F5c3EE5112bC8",
+   "decimals": 18,
+   "synthetic": true
+  },
+  {
+   "symbol": "WTIOIL",
+   "address": "0xa8Ffb545d5cBF1F44E3eBA123D60372cD267D73c",
+   "decimals": 18,
+   "synthetic": true
+  },
+  {
+   "symbol": "BRENTOIL",
+   "address": "0x9C5C4b9BA1fEBA72186f50d8Ae7C58b1D7f0B12F",
+   "decimals": 18,
+   "synthetic": true
+  },
+  {
+   "symbol": "QQQ",
+   "address": "0xfe71D55D0080b6995Ec2C3f48b7702c86e200766",
+   "decimals": 18,
+   "synthetic": true
+  },
+  {
+   "symbol": "SPY",
+   "address": "0x0315441076FF6d3eA09814a2F90a1f980cF03e9e",
+   "decimals": 18,
+   "synthetic": true
+  }
+ ]
+}

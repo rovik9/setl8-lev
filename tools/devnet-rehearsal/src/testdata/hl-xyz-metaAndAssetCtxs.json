@@ -1,0 +1,125 @@
+[
+ {
+  "universe": [
+   {
+    "name": "xyz:XYZ100",
+    "szDecimals": 4
+   },
+   {
+    "name": "xyz:TSLA",
+    "szDecimals": 3
+   },
+   {
+    "name": "xyz:NVDA",
+    "szDecimals": 3
+   },
+   {
+    "name": "xyz:PLTR",
+    "szDecimals": 3
+   },
+   {
+    "name": "xyz:META",
+    "szDecimals": 3
+   },
+   {
+    "name": "xyz:AAPL",
+    "szDecimals": 3
+   },
+   {
+    "name": "xyz:MSFT",
+    "szDecimals": 3
+   },
+   {
+    "name": "xyz:GOOGL",
+    "szDecimals": 3
+   },
+   {
+    "name": "xyz:AMZN",
+    "szDecimals": 3
+   },
+   {
+    "name": "xyz:AMD",
+    "szDecimals": 3
+   },
+   {
+    "name": "xyz:NFLX",
+    "szDecimals": 3
+   },
+   {
+    "name": "xyz:KR200",
+    "szDecimals": 4
+   },
+   {
+    "name": "xyz:JP225",
+    "szDecimals": 5
+   }
+  ]
+ },
+ [
+  {
+   "oraclePx": "27656.0",
+   "markPx": "27655.0",
+   "midPx": "27653.0"
+  },
+  {
+   "oraclePx": "388.04",
+   "markPx": "387.94",
+   "midPx": "387.835"
+  },
+  {
+   "oraclePx": "160.54",
+   "markPx": "160.57",
+   "midPx": "160.635"
+  },
+  {
+   "oraclePx": "164.01",
+   "markPx": "163.95",
+   "midPx": "163.945"
+  },
+  {
+   "oraclePx": "637.07",
+   "markPx": "636.95",
+   "midPx": "636.945"
+  },
+  {
+   "oraclePx": "356.81",
+   "markPx": "356.78",
+   "midPx": "356.785"
+  },
+  {
+   "oraclePx": "520.06",
+   "markPx": "520.07",
+   "midPx": "520.275"
+  },
+  {
+   "oraclePx": "292.78",
+   "markPx": "292.74",
+   "midPx": "292.745"
+  },
+  {
+   "oraclePx": "263.52",
+   "markPx": "263.56",
+   "midPx": "263.56"
+  },
+  {
+   "oraclePx": "521.72",
+   "markPx": "521.72",
+   "midPx": "521.745"
+  },
+  {
+   "oraclePx": "61.642",
+   "markPx": "61.658",
+   "midPx": "61.664"
+  },
+  {
+   "oraclePx": "801.4",
+   "markPx": "801.5",
+   "midPx": "802.19"
+  },
+  {
+   "oraclePx": "60600.0",
+   "markPx": "60600.0",
+   "midPx": "60615.5"
+  }
+ ]
+]

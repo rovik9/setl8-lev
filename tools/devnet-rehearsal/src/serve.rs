@@ -32,7 +32,7 @@ use setl8_lev_trading::constants::{PASS_CONFIRMED, PASS_REQUESTED};
 use solana_message::Message;
 use solana_transaction::Transaction;
 
-use crate::cluster::wall_now;
+use crate::cluster::{wall_now, ClusterKind};
 use crate::ix;
 use crate::live::{AcctRef, Ed25519Check, Net};
 use crate::rehearsal::Rehearsal;
@@ -56,6 +56,8 @@ const WATCH_SECS: i64 = 120;
 const HEARTBEAT_SECS: i64 = 300;
 /// After a failed post the account waits this long before the next attempt.
 const RETRY_SECS: i64 = 10;
+/// The core vault's `HeartbeatTooEarly` (its error enum, variant 27): `begin_heartbeat` inside the minimum gap between payout cycles.
+const VAULT_HEARTBEAT_TOO_EARLY: u32 = 6027;
 /// Largest request body the server reads.
 const MAX_BODY: usize = 65_536;
 
@@ -89,6 +91,41 @@ pub fn gmx_mid_e12(min: u128, max: u128, token_decimals: u32) -> Option<u64> {
     // usd = mid / 10^(30 - d)  =>  e12 = mid / 10^(18 - d)
     let v = if token_decimals <= 18 { mid / 10u128.checked_pow(18 - token_decimals)? } else { mid.checked_mul(10u128.checked_pow(token_decimals - 18)?)? };
     u64::try_from(v).ok().filter(|x| *x > 0)
+}
+
+/// GMX `/tokens` (`{"tokens": [{symbol, address, decimals}]}`, or the bare list): token decimals by lower-case address. The join
+/// with the tickers is by ADDRESS: a symbol is only a label there.
+pub fn gmx_token_decimals(tokens: &Value) -> BTreeMap<String, u32> {
+    let list = tokens.get("tokens").and_then(Value::as_array).or_else(|| tokens.as_array()).cloned().unwrap_or_default();
+    list.iter()
+        .filter_map(|t| Some((t.get("address")?.as_str()?.to_ascii_lowercase(), u32::try_from(t.get("decimals")?.as_u64()?).ok()?)))
+        .collect()
+}
+
+/// The mid of `symbol` from GMX `/prices/tickers` (a list of `{tokenSymbol, tokenAddress, minPrice, maxPrice}`, prices as decimal
+/// strings). `Err` says why there is no price.
+pub fn gmx_price(decimals: &BTreeMap<String, u32>, tickers: &Value, symbol: &str) -> Result<u64, &'static str> {
+    let rows: Vec<&Value> = tickers.as_array().map(|a| a.iter().filter(|e| e.get("tokenSymbol").and_then(Value::as_str) == Some(symbol)).collect()).unwrap_or_default();
+    let row = match rows.as_slice() {
+        [] => return Err("not on the venue (GMX tickers do not list this symbol)"),
+        [one] => *one,
+        _ => return Err("ambiguous on the venue (GMX tickers list this symbol more than once)"),
+    };
+    let dec = row.get("tokenAddress").and_then(Value::as_str).and_then(|a| decimals.get(&a.to_ascii_lowercase())).copied().ok_or("the GMX token list has no decimals for this token")?;
+    let side = |k: &str| row.get(k).and_then(Value::as_str).and_then(|x| x.parse::<u128>().ok());
+    side("minPrice").zip(side("maxPrice")).and_then(|(lo, hi)| gmx_mid_e12(lo, hi, dec)).ok_or("the GMX ticker carries no usable price")
+}
+
+/// The price of `symbol` (spelled as the dex spells it, `xyz:AAPL`) from Hyperliquid `metaAndAssetCtxs` with `dex: "xyz"`:
+/// `[ {universe: [{name}]}, [ {oraclePx, ..} ] ]`, the two lists in step. Decision 50: the deployer's `oraclePx` only, never the book
+/// mid or `markPx`.
+pub fn hl_xyz_price(v: &Value, symbol: &str) -> Result<u64, &'static str> {
+    let names = v.pointer("/0/universe").and_then(Value::as_array).ok_or("the Hyperliquid answer has no universe")?;
+    let i = names.iter().position(|n| n.get("name").and_then(Value::as_str) == Some(symbol)).ok_or("not on the venue (the Hyperliquid xyz dex does not list this symbol)")?;
+    if names.get(i).and_then(|n| n.get("isDelisted")).and_then(Value::as_bool) == Some(true) {
+        return Err("delisted on the venue");
+    }
+    v.pointer(&format!("/1/{i}/oraclePx")).and_then(Value::as_str).and_then(parse_e12).ok_or("the venue gives no oracle price for this market")
 }
 
 /// A decimal price string (`"104123.5"`) as 1e-12 USD. No floats. `None` for anything that is not a positive decimal.
@@ -215,8 +252,10 @@ struct Server {
     price_stub: Option<String>,
     gmx_url: String,
     hl_url: String,
-    /// GMX token decimals by symbol (fetched once).
+    /// GMX token decimals by lower-case token address (fetched once).
     gmx_decimals: BTreeMap<String, u32>,
+    /// market -> why the last fetch of its source gave no price.
+    no_price: BTreeMap<u16, &'static str>,
     /// market -> (mid in 1e-12 USD, the second it was fetched).
     mids: BTreeMap<u16, (u64, i64)>,
     price_tried_at: i64,
@@ -225,6 +264,12 @@ struct Server {
     web3_js: Option<PathBuf>,
     /// Payout claims queued through this process: `[claim address, trader]`.
     claims: Vec<(Pubkey, Pubkey)>,
+    /// Seconds without a post after which an account with a position posts a `Meta` heartbeat (`HEARTBEAT_SECS`; the selftest shortens it).
+    heartbeat_secs: i64,
+    /// TEST HOOK, local validator only (`SETL8_LIVE_CRASH_AFTER`): the process exits at this point, before the log line that would
+    /// record it: `decision` (the pass decision is logged, nothing sent), `confirm_pass`, `reject_pass`, `finalize_pass` (the
+    /// transaction landed).
+    crash_after: Option<String>,
 }
 
 type Reply = Result<Value, (u16, String)>;
@@ -238,6 +283,14 @@ fn chain_err(e: String) -> (u16, String) {
 }
 
 impl Server {
+    /// The selftest's crash hook (never set on devnet: `serve_command` refuses it there).
+    fn crash_point(&self, at: &str) {
+        if self.crash_after.as_deref() == Some(at) {
+            eprintln!("serve: SETL8_LIVE_CRASH_AFTER={at}: exiting here (test hook)");
+            std::process::exit(86);
+        }
+    }
+
     fn claims_path(&self) -> PathBuf {
         self.dir.join("claims.json")
     }
@@ -303,43 +356,46 @@ impl Server {
         }
     }
 
-    /// GMX tickers: `minPrice` / `maxPrice` are integers scaled by `10^(30 - token decimals)`; the mid is their mean.
-    fn refresh_gmx(&mut self, r: &Rehearsal, now: i64) {
-        if self.gmx_decimals.is_empty() {
-            let Ok(resp) = self.agent.get(&format!("{}/tokens", self.gmx_url)).call() else { return };
-            let Ok(v) = resp.into_json::<Value>() else { return };
-            let list = v.get("tokens").and_then(Value::as_array).or_else(|| v.as_array()).cloned().unwrap_or_default();
-            for t in list {
-                if let (Some(sym), Some(dec)) = (t.get("symbol").and_then(Value::as_str), t.get("decimals").and_then(Value::as_u64).and_then(|d| u32::try_from(d).ok())) {
-                    self.gmx_decimals.entry(sym.to_string()).or_insert(dec);
-                }
+    fn set_price(&mut self, market: u16, price: Result<u64, &'static str>, now: i64) {
+        match price {
+            Ok(p) => {
+                self.mids.insert(market, (p, now));
+                self.no_price.remove(&market);
             }
-        }
-        let Ok(resp) = self.agent.get(&format!("{}/prices/tickers", self.gmx_url)).call() else { return };
-        let Ok(v) = resp.into_json::<Value>() else { return };
-        let rows = v.as_array().cloned().unwrap_or_default();
-        for m in r.launch.markets.iter().filter(|m| m.source == SOURCE_GMX_TICKERS) {
-            let Some(dec) = self.gmx_decimals.get(&m.symbol).copied() else { continue };
-            let Some(row) = rows.iter().find(|e| e.get("tokenSymbol").and_then(Value::as_str) == Some(m.symbol.as_str())) else { continue };
-            let side = |k: &str| row.get(k).and_then(Value::as_str).and_then(|x| x.parse::<u128>().ok());
-            if let Some(p) = side("minPrice").zip(side("maxPrice")).and_then(|(lo, hi)| gmx_mid_e12(lo, hi, dec)) {
-                self.mids.insert(m.args.market_id, (p, now));
+            Err(why) => {
+                self.no_price.insert(market, why);
             }
         }
     }
 
-    /// Hyperliquid `xyz` dex: `metaAndAssetCtxs` answers `[ {universe: [{name}]}, [ {oraclePx, midPx, ..} ] ]`, the two lists in step.
-    fn refresh_hl_xyz(&mut self, r: &Rehearsal, now: i64) {
-        let Ok(resp) = self.agent.post(&self.hl_url).send_json(json!({"type": "metaAndAssetCtxs", "dex": "xyz"})) else { return };
-        let Ok(v) = resp.into_json::<Value>() else { return };
-        let names = v.pointer("/0/universe").and_then(Value::as_array).cloned().unwrap_or_default();
-        let ctxs = v.get(1).and_then(Value::as_array).cloned().unwrap_or_default();
-        for m in r.launch.markets.iter().filter(|m| m.source == SOURCE_HL_XYZ) {
-            let Some(i) = names.iter().position(|n| n.get("name").and_then(Value::as_str) == Some(m.symbol.as_str())) else { continue };
-            let px = ctxs.get(i).and_then(|c| c.get("oraclePx").and_then(Value::as_str).or_else(|| c.get("midPx").and_then(Value::as_str))).and_then(parse_e12);
-            if let Some(p) = px {
-                self.mids.insert(m.args.market_id, (p, now));
+    /// GMX tickers: `minPrice` / `maxPrice` are integers scaled by `10^(30 - token decimals)`; the mid is their mean.
+    fn refresh_gmx(&mut self, r: &Rehearsal, now: i64) {
+        let wanted: Vec<(u16, String)> = r.launch.markets.iter().filter(|m| m.source == SOURCE_GMX_TICKERS).map(|m| (m.args.market_id, m.symbol.clone())).collect();
+        if self.gmx_decimals.is_empty() {
+            if let Some(v) = self.agent.get(&format!("{}/tokens", self.gmx_url)).call().ok().and_then(|resp| resp.into_json::<Value>().ok()) {
+                self.gmx_decimals = gmx_token_decimals(&v);
             }
+        }
+        let tickers = self.agent.get(&format!("{}/prices/tickers", self.gmx_url)).call().ok().and_then(|resp| resp.into_json::<Value>().ok()).filter(Value::is_array);
+        for (id, symbol) in wanted {
+            let price = match &tickers {
+                Some(t) => gmx_price(&self.gmx_decimals, t, &symbol),
+                None => Err("the price source did not answer (GMX)"),
+            };
+            self.set_price(id, price, now);
+        }
+    }
+
+    /// Hyperliquid `xyz` dex oracle prices (`metaAndAssetCtxs`).
+    fn refresh_hl_xyz(&mut self, r: &Rehearsal, now: i64) {
+        let wanted: Vec<(u16, String)> = r.launch.markets.iter().filter(|m| m.source == SOURCE_HL_XYZ).map(|m| (m.args.market_id, m.symbol.clone())).collect();
+        let answer = self.agent.post(&self.hl_url).send_json(json!({"type": "metaAndAssetCtxs", "dex": "xyz"})).ok().and_then(|resp| resp.into_json::<Value>().ok());
+        for (id, symbol) in wanted {
+            let price = match &answer {
+                Some(v) => hl_xyz_price(v, &symbol),
+                None => Err("the price source did not answer (Hyperliquid)"),
+            };
+            self.set_price(id, price, now);
         }
     }
 
@@ -469,7 +525,7 @@ impl Server {
                 return;
             }
         }
-        let hb = !h.ev.positions().is_empty() && now - h.last_post >= HEARTBEAT_SECS;
+        let hb = !h.ev.positions().is_empty() && now - h.last_post >= self.heartbeat_secs;
         if h.ev.queued_events() > 0 || hb {
             if let Err(e) = h.record(json!({"k": "d", "hb": hb})) {
                 h.error = Some(e);
@@ -502,6 +558,19 @@ impl Server {
             .map(|m| {
                 let id = m.args.market_id;
                 let cfg = rules.market(id);
+                let p = &m.args.params;
+                let windows: Vec<(u16, u16)> = p.sessions.iter().map(|x| (x.start_min, x.end_min)).collect();
+                let in_session = journal_types::in_session(&windows, p.session_count, now);
+                let mid = self.fresh_mid(id, now);
+                // why a market cannot be traded right now, or "live"
+                let state = match (mid, in_session) {
+                    (Some(_), true) => "live".to_string(),
+                    (Some(_), false) => "closed session (the source still shows its last price; the evaluator refuses orders outside the market's session)".to_string(),
+                    (None, _) => {
+                        let why = self.no_price.get(&id).copied().unwrap_or(if self.price_stub.is_some() { "the price stub has no price for this symbol" } else { "no price fetched yet" });
+                        if in_session { why.to_string() } else { format!("closed session; {why}") }
+                    }
+                };
                 json!({
                     "id": id,
                     "symbol": m.symbol,
@@ -510,7 +579,9 @@ impl Server {
                     "qty_step": cfg.map(|c| c.qty_step),
                     "qty_min": cfg.map(|c| c.qty_min),
                     "leverage": cfg.and_then(|c| rules.leverage(c.class)),
-                    "mid_e12": self.fresh_mid(id, now).map(|p| p.to_string()),
+                    "mid_e12": mid.map(|p| p.to_string()),
+                    "in_session": in_session,
+                    "state": state,
                 })
             })
             .collect();
@@ -754,6 +825,7 @@ impl Server {
                 PassDecision::Confirm => {
                     if on.pass_pending == PASS_REQUESTED {
                         r.confirm_pass(&h.a, now + 1)?;
+                        self.crash_point("confirm_pass");
                     }
                     let after = r.trading_account(&trader, id)?;
                     let ev_phase = h.ev.phase();
@@ -781,6 +853,7 @@ impl Server {
                 PassDecision::Reject(why) => {
                     if on.pass_pending == PASS_REQUESTED {
                         r.reject_pass(&h.a, now + 1, why as u8)?;
+                        self.crash_point("reject_pass");
                     }
                     h.record(json!({"k": "resolved"}))?;
                     json!({"decision": "rejected", "reason": crate::live::reject_name(why)})
@@ -840,6 +913,7 @@ impl Server {
                 // the decision is in the log before anything is sent: a crash from here on is finished by `reconcile`
                 h.append(&json!({"k": "pass", "now": now, "view": view_json(&view)})).map_err(|e| (500, e))?;
                 h.decision = Some(h.ev.request_pass(now, &view, ReplayCheck::Skipped));
+                srv.crash_point("decision");
             }
             match srv.reconcile(r, h).map_err(chain_err)? {
                 Some(out) => Ok(out),
@@ -865,6 +939,7 @@ impl Server {
             let vs = r.vault_state();
             let ixn = ix::finalize_pass(&r.ids, &r.keys.pubkey("keeper"), &trader, id, on.next_request_id, &vs);
             let sent = r.send(&format!("finalize_pass {}", h.a.name), &[ixn], "keeper", &[], false).map_err(|e| (if e.code.is_some() { 409 } else { 502 }, e.text))?;
+            srv.crash_point("finalize_pass");
             h.sigs.push(("finalize_pass".into(), sent.info.signature.clone()));
             let after = r.trading_account(&trader, id).map_err(chain_err)?;
             if after.status == 0 && after.phase > on.phase {
@@ -921,7 +996,14 @@ impl Server {
             let reconcile = ix::reconcile_product(&r.ids, &keeper);
             sigs.push(json!({"label": "reconcile_product", "signature": send(r, "reconcile_product", &[reconcile])?}));
             let begin = ix::begin_heartbeat(&r.ids, &keeper, &vs_key, &pool_c, &pool_t);
-            sigs.push(json!({"label": "begin_heartbeat", "signature": send(r, "begin_heartbeat", &[begin])?}));
+            // the vault allows one payout cycle per `HEARTBEAT_MIN_GAP_SECS` (5 days): too early is not a failure of this host, and
+            // nothing was started (the claims stay queued on chain and in claims.json)
+            let began = r.send("begin_heartbeat", &[begin], "keeper", &[], false).map(|s| s.info.signature).map_err(|e| match e.code {
+                Some(VAULT_HEARTBEAT_TOO_EARLY) => (409, format!("the vault's payout cycle cannot start yet: the minimum gap since its last cycle (5 days on chain) has not elapsed. Nothing was paid and nothing was started; the {} queued claim(s) stay recorded and are paid by the next cycle. [vault error {VAULT_HEARTBEAT_TOO_EARLY} HeartbeatTooEarly]", open.len())),
+                Some(_) => (409, e.text),
+                None => (502, e.text),
+            })?;
+            sigs.push(json!({"label": "begin_heartbeat", "signature": began}));
         }
         let triples: Vec<[Pubkey; 3]> = open.iter().map(|(claim, trader, _)| [*claim, ix::ata(trader, &usdc), ix::ata(trader, &usdt)]).collect();
         for batch in crate::payout::batches(&triples) {
@@ -1075,6 +1157,21 @@ pub fn serve_command(r: &mut Rehearsal) -> Result<i32, String> {
     if !(bind.starts_with("127.0.0.1:") || bind.starts_with("localhost:") || bind.starts_with("[::1]:")) {
         return Err("SETL8_LIVE_BIND must be a loopback address: this server signs with the evaluator and keeper keys and has no login".into());
     }
+    // the test hooks exist for the local selftest only
+    let crash_after = std::env::var("SETL8_LIVE_CRASH_AFTER").ok().filter(|v| !v.is_empty());
+    let heartbeat = std::env::var("SETL8_LIVE_HEARTBEAT_SECS").ok().filter(|v| !v.is_empty());
+    if (crash_after.is_some() || heartbeat.is_some()) && r.kind != ClusterKind::Local {
+        return Err("SETL8_LIVE_CRASH_AFTER and SETL8_LIVE_HEARTBEAT_SECS are test hooks of the local selftest: refused on this cluster".into());
+    }
+    if let Some(at) = &crash_after {
+        if !["decision", "confirm_pass", "reject_pass", "finalize_pass"].contains(&at.as_str()) {
+            return Err(format!("SETL8_LIVE_CRASH_AFTER: unknown point {at}"));
+        }
+    }
+    let heartbeat_secs = match heartbeat {
+        Some(v) => v.parse::<i64>().ok().filter(|x| *x >= 1).ok_or("SETL8_LIVE_HEARTBEAT_SECS: a number of seconds, at least 1")?,
+        None => HEARTBEAT_SECS,
+    };
     let listener = TcpListener::bind(&bind).map_err(|e| format!("bind {bind}: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let mut srv = Server {
@@ -1085,12 +1182,15 @@ pub fn serve_command(r: &mut Rehearsal) -> Result<i32, String> {
         gmx_url: std::env::var("SETL8_LIVE_GMX_URL").unwrap_or_else(|_| DEFAULT_GMX_URL.to_string()),
         hl_url: std::env::var("SETL8_LIVE_HL_URL").unwrap_or_else(|_| DEFAULT_HL_URL.to_string()),
         gmx_decimals: BTreeMap::new(),
+        no_price: BTreeMap::new(),
         mids: BTreeMap::new(),
         price_tried_at: 0,
         demand_until: 0,
         mock_proofs: std::env::var("SETL8_LIVE_MOCK_PROOFS").is_ok_and(|v| v == "1"),
         web3_js: std::env::var("SETL8_LIVE_WEB3_JS").ok().map(PathBuf::from).filter(|p| Path::new(p).is_file()),
         claims: Vec::new(),
+        heartbeat_secs,
+        crash_after,
     };
     srv.load_claims();
     println!("serve: live evaluator host on http://{bind}/ (cluster {}, lev {}, evaluator {})", r.st.cluster, r.ids.lev, r.keys.pubkey("evaluator"));
@@ -1140,6 +1240,81 @@ mod tests {
         assert_eq!(gmx_mid_e12(5, 5, 20), Some(500));
         assert_eq!(gmx_mid_e12(0, 0, 8), None);
         assert_eq!(gmx_mid_e12(u128::MAX, 1, 8), None);
+    }
+
+    /// The launch file's own symbols, by source.
+    fn launch_symbols(source: u8) -> Vec<String> {
+        let text = include_str!("../../../config/launch.json");
+        crate::launch::parse(text).unwrap().markets.into_iter().filter(|m| m.source == source).map(|m| m.symbol).collect()
+    }
+
+    // captured 15 Nov 2026 from the public endpoints, trimmed to the launch symbols (and XAUT, which must not be taken for GOLD)
+    #[test]
+    fn the_real_gmx_answers_price_every_gmx_launch_market() {
+        let tokens: Value = serde_json::from_str(include_str!("testdata/gmx-tokens.json")).unwrap();
+        let tickers: Value = serde_json::from_str(include_str!("testdata/gmx-tickers.json")).unwrap();
+        let dec = gmx_token_decimals(&tokens);
+        let want = [
+            ("BTC", 65_469_332_748_098_094u64),
+            ("ETH", 1_831_759_230_045_820),
+            ("SOL", 72_777_292_537_409),
+            ("GOLD", 3_847_365_000_000_000),
+            ("SILVER", 47_865_000_000_000),
+            ("WTIOIL", 87_785_000_000_000),
+            ("BRENTOIL", 93_475_000_000_000),
+            ("SPY", 750_555_000_000_000),
+            ("QQQ", 673_125_000_000_000),
+        ];
+        assert_eq!(launch_symbols(SOURCE_GMX_TICKERS), want.iter().map(|w| w.0.to_string()).collect::<Vec<_>>());
+        for (symbol, e12) in want {
+            assert_eq!(gmx_price(&dec, &tickers, symbol), Ok(e12), "{symbol}");
+        }
+        // the bare-list shape of /tokens is read too
+        assert_eq!(gmx_token_decimals(&tokens["tokens"]), dec);
+        // a symbol the venue does not list, a symbol listed twice, a token without decimals, an unusable price
+        assert!(gmx_price(&dec, &tickers, "PLATINUM").unwrap_err().starts_with("not on the venue"));
+        let mut twice = tickers.as_array().unwrap().clone();
+        twice.push(twice.iter().find(|r| r["tokenSymbol"] == "GOLD").unwrap().clone());
+        assert!(gmx_price(&dec, &Value::Array(twice), "GOLD").unwrap_err().starts_with("ambiguous"));
+        assert!(gmx_price(&BTreeMap::new(), &tickers, "BTC").unwrap_err().contains("no decimals"));
+        assert!(gmx_price(&dec, &json!([{"tokenSymbol": "BTC", "tokenAddress": tickers[0]["tokenAddress"], "minPrice": "x", "maxPrice": "1"}]), "BTC").is_err());
+        assert!(gmx_price(&dec, &json!({"error": "down"}), "BTC").is_err());
+    }
+
+    #[test]
+    fn the_real_hyperliquid_answer_prices_every_xyz_launch_market_by_its_oracle_price() {
+        let v: Value = serde_json::from_str(include_str!("testdata/hl-xyz-metaAndAssetCtxs.json")).unwrap();
+        let want = [
+            ("xyz:JP225", "60600.0"),
+            ("xyz:KR200", "801.4"),
+            ("xyz:AAPL", "356.81"),
+            ("xyz:AMD", "521.72"),
+            ("xyz:AMZN", "263.52"),
+            ("xyz:GOOGL", "292.78"),
+            ("xyz:META", "637.07"),
+            ("xyz:MSFT", "520.06"),
+            ("xyz:NFLX", "61.642"),
+            ("xyz:NVDA", "160.54"),
+            ("xyz:PLTR", "164.01"),
+            ("xyz:TSLA", "388.04"),
+        ];
+        assert_eq!(launch_symbols(SOURCE_HL_XYZ), want.iter().map(|w| w.0.to_string()).collect::<Vec<_>>());
+        for (symbol, oracle) in want {
+            assert_eq!(hl_xyz_price(&v, symbol), Ok(parse_e12(oracle).unwrap()), "{symbol}");
+        }
+        // the oracle price, not the book mid (they differ in the capture: 60600.0 against 60615.5)
+        assert_eq!(v[1][12]["midPx"], "60615.5");
+        assert_eq!(hl_xyz_price(&v, "xyz:JP225"), Ok(60_600_000_000_000_000));
+        // the dex spells its names with the prefix; the bare name is not a market
+        assert!(hl_xyz_price(&v, "AAPL").unwrap_err().starts_with("not on the venue"));
+        // no oracle price: no price (never the mid), and a delisted market has none
+        let mut no_oracle = v.clone();
+        no_oracle[1][12].as_object_mut().unwrap().remove("oraclePx");
+        assert!(hl_xyz_price(&no_oracle, "xyz:JP225").is_err());
+        let mut delisted = v.clone();
+        delisted[0]["universe"][12]["isDelisted"] = json!(true);
+        assert_eq!(hl_xyz_price(&delisted, "xyz:JP225"), Err("delisted on the venue"));
+        assert!(hl_xyz_price(&json!({"error": "down"}), "xyz:JP225").is_err());
     }
 
     #[test]

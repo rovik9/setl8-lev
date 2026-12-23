@@ -1,0 +1,82 @@
+[
+ {
+  "tokenAddress": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+  "tokenSymbol": "ETH",
+  "minPrice": "1831759230045820",
+  "maxPrice": "1831759230045820",
+  "updatedAt": 1794746818431,
+  "timestamp": 1794746817
+ },
+ {
+  "tokenAddress": "0x47904963fc8b2340414262125aF798B9655E58Cd",
+  "tokenSymbol": "BTC",
+  "minPrice": "654693327480980947500000000",
+  "maxPrice": "654693327480980947500000000",
+  "updatedAt": 1794746818431,
+  "timestamp": 1794746817
+ },
+ {
+  "tokenAddress": "0x2bcC6D6CdBbDC0a4071e48bb3B969b06B3330c07",
+  "tokenSymbol": "SOL",
+  "minPrice": "72772243396204943750000",
+  "maxPrice": "72782341678614831250000",
+  "updatedAt": 1794746818431,
+  "timestamp": 1794746817
+ },
+ {
+  "tokenAddress": "0xcF558864c6B130Ce76d20641D008ebd4871eDED0",
+  "tokenSymbol": "XAUT",
+  "minPrice": "3825304484335927300000000000",
+  "maxPrice": "3825452557751242100000000000",
+  "updatedAt": 1794746818431,
+  "timestamp": 1794746817
+ },
+ {
+  "tokenAddress": "0xc48d782c5C54157d37d2Fa4E6BA27E8cf57Da956",
+  "tokenSymbol": "GOLD",
+  "minPrice": "3847362500000000",
+  "maxPrice": "3847367500000000",
+  "updatedAt": 1794746818431,
+  "timestamp": 1794746817
+ },
+ {
+  "tokenAddress": "0xE41902f9aD379A8CC34A34efa00F5c3EE5112bC8",
+  "tokenSymbol": "SILVER",
+  "minPrice": "47862500000000",
+  "maxPrice": "47867500000000",
+  "updatedAt": 1794746818431,
+  "timestamp": 1794746817
+ },
+ {
+  "tokenAddress": "0xa8Ffb545d5cBF1F44E3eBA123D60372cD267D73c",
+  "tokenSymbol": "WTIOIL",
+  "minPrice": "87782500000000",
+  "maxPrice": "87787500000000",
+  "updatedAt": 1794746818431,
+  "timestamp": 1794746817
+ },
+ {
+  "tokenAddress": "0x9C5C4b9BA1fEBA72186f50d8Ae7C58b1D7f0B12F",
+  "tokenSymbol": "BRENTOIL",
+  "minPrice": "93472500000000",
+  "maxPrice": "93477500000000",
+  "updatedAt": 1794746818431,
+  "timestamp": 1794746817
+ },
+ {
+  "tokenAddress": "0xfe71D55D0080b6995Ec2C3f48b7702c86e200766",
+  "tokenSymbol": "QQQ",
+  "minPrice": "673122500000000",
+  "maxPrice": "673127500000000",
+  "updatedAt": 1794746818431,
+  "timestamp": 1794746817
+ },
+ {
+  "tokenAddress": "0x0315441076FF6d3eA09814a2F90a1f980cF03e9e",
+  "tokenSymbol": "SPY",
+  "minPrice": "750552500000000",
+  "maxPrice": "750557500000000",
+  "updatedAt": 1794746818431,
+  "timestamp": 1794746817
+ }
+]

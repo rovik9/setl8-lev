@@ -185,7 +185,7 @@ async function refreshMarkets(rebuild) {
 function currentMarket() { return markets.find((x) => String(x.id) === $("market").value); }
 function showMarket() {
   const m = currentMarket(); if (!m) return;
-  $("market-info").textContent = m.mid_e12 ? `Mid ${px(m.mid_e12)} · leverage 1:${m.leverage ?? "?"} · step ${(m.qty_step / 1e6)}` : "No live price for this market on the feed: it cannot be traded here now.";
+  $("market-info").textContent = m.mid_e12 ? `Mid ${px(m.mid_e12)} · leverage 1:${m.leverage ?? "?"} · step ${(m.qty_step / 1e6)}${m.state && m.state !== "live" ? " · " + m.state : ""}` : `Not tradable here now: ${m.state || "no live price"}.`;
 }
 
 async function faucet() {

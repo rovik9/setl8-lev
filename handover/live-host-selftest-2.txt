@@ -1,0 +1,137 @@
+# Live evaluator host: second local selftest journey (crash hooks, reject_pass, order kinds, heartbeat, two traders, second settle, long log), 15 Nov 2026 (local solana-test-validator, no devnet, no wallet)
+# Command: node tools/devnet-rehearsal/smoke/journey2.mjs   (after: scripts/devnet-rehearsal.sh selftest start; selftest run --only S0,S1 on a fresh validator)
+# Exit code 0. Program: the selftest build (minimum pass delay 60 s; configured delay 90 s). The final driver binary of this branch.
+# Public data only: addresses and signatures of a local validator ledger; trader keys were generated in memory and never printed.
+
+[   0.0s] == 0. four traders, four accounts; D opens the position that is held for the long-log restart
+[   0.0s] -- serve started with SETL8_LIVE_CRASH_AFTER=confirm_pass
+[   0.1s]   [serve] serve: live evaluator host on http://127.0.0.1:8797/ (cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7)
+[   0.1s]   [serve] serve: open http://127.0.0.1:8797/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.
+[   2.0s] PASS  A: wallet 3NLxWqfYqtk2GdfJd7yojZT5NMZayfmU3TgSXwo6jsif, account 9PtRcJ8PcndHWxKDXkDjG39qg441JbcSeyVZn8rkHQvg bought and loaded (phase 1, seq 0)
+[   3.1s] PASS  B: wallet CVFvNHcY2g4m4gwZuvfbEgAEZxhBS9CDLxDLmxCfLeYe, account GrPnQcxQNQ7Vkj7BVp9uo28X13WZvcRpPJ2skyYDuunm bought and loaded (phase 1, seq 0)
+[   4.1s] PASS  C: wallet 91WgHx2BJuUDE1xJgn6BDwNMoFn7JuvAsE5GD8jPYkT3, account G47daAj9cyRD6uRPMiureB1T3CvvusiC4aUBQwRy7bwJ bought and loaded (phase 1, seq 0)
+[   5.2s] PASS  D: wallet Bwmyk8reNY7qTq9QLjuz2kszooLDNDq8jbzHVDbmabXf, account 51ZB7xeWqk12wcUVK9WrfiNsbkTEd2nKhmT6LCK71GTB bought and loaded (phase 1, seq 0)
+[   5.3s] PASS  D: market buy 0.0002 BTC (held to the end) accepted (nonce 1)
+[   7.4s] == 1. crash after confirm_pass in phase 1
+[   7.5s] PASS  A: phase 1: market buy 0.1 BTC accepted (nonce 1)
+[   7.6s] PASS  B: phase 1: market buy 0.1 BTC accepted (nonce 1)
+[  10.2s] holding 50 s (the quick-trade window is 45 s) ...
+[  60.2s] price moved 100000 -> 102400.00
+[  63.9s] PASS  A: phase 1: close accepted (nonce 2)
+[  64.0s] PASS  B: phase 1: close accepted (nonce 2)
+[  66.9s] PASS  A: phase 1: flat, in sync at seq 10, closed balance 2733.928004 (target 2700.000000)
+[  66.9s] PASS  B: phase 1: flat, in sync at seq 10, closed balance 2733.928004 (target 2700.000000)
+[  70.3s]   [serve] serve: SETL8_LIVE_CRASH_AFTER=confirm_pass: exiting here (test hook)
+[  70.3s] PASS  A: POST /pass with SETL8_LIVE_CRASH_AFTER=confirm_pass: the host exited at the hook (exit code 86), the request got no answer
+[  70.3s] -- serve started without test hooks
+[  70.3s]   [serve] serve: live evaluator host on http://127.0.0.1:8797/ (cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7)
+[  70.3s]   [serve] serve: open http://127.0.0.1:8797/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.
+[  70.9s] PASS  A after the restart: phase 2 in the evaluator and 2 on chain, in sync, not frozen, balance 2500.000000
+[  71.0s] PASS  A: phase 2: market buy 0.1 BTC (trading works after the repair) accepted (nonce 3)
+[  73.4s] == 2. reject_pass: a pending order is left while the program accepts the request
+[  73.5s] PASS  B: limit buy 0.01 BTC at 51200.00 (far below the market: it stays pending) accepted (nonce 3)
+[  73.8s] PASS  B: request_advance accepted by the program with a pending order in the evaluator [4VqgBnRvDQB5Tb7aerFywvgDZWXUPvRS3STspwVujcNBRxVKMZg2vVtNL8jRPYxJsJemzTFX2KLnVLRa8KryT5ZE]
+[  77.5s] PASS  B: POST /pass -> rejected (Other); chain pass state 0, phase 1, evaluator not frozen [reject_pass 4mAriqQFUV1HyQ9FaVg5tjFyjdXy3BXKh7GDi64qxjPXqRFbFVC7xbYRUUHaFPBuVEGivdXiFsbq6UpuqohJqVTV]
+[  77.5s] == 3. crash after reject_pass
+[  77.5s] -- serve started with SETL8_LIVE_CRASH_AFTER=reject_pass
+[  77.6s]   [serve] serve: live evaluator host on http://127.0.0.1:8797/ (cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7)
+[  77.6s]   [serve] serve: open http://127.0.0.1:8797/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.
+[  78.2s] PASS  B after the restart: the pending order is still there, not frozen
+[  81.2s]   [serve] serve: SETL8_LIVE_CRASH_AFTER=reject_pass: exiting here (test hook)
+[  81.2s] PASS  B: POST /pass with SETL8_LIVE_CRASH_AFTER=reject_pass: the host exited at the hook (exit code 86), the request got no answer
+[  81.2s] -- serve started with SETL8_LIVE_HEARTBEAT_SECS=10
+[  81.3s]   [serve] serve: live evaluator host on http://127.0.0.1:8797/ (cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7)
+[  81.3s]   [serve] serve: open http://127.0.0.1:8797/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.
+[  81.9s] PASS  B after the restart: the rejected request is closed on chain (pass state 0), evaluator not frozen, in sync
+[  81.9s] == 4. cancel, then the same request is confirmed
+[  82.0s] PASS  B: cancel of the pending limit (target nonce 3) accepted (nonce 4)
+[  84.7s] PASS  B: the cancelled order is gone, no position
+[  88.1s] PASS  B: POST /pass -> confirmed; phase 2 on chain and in the evaluator
+[  88.1s] == 5. heartbeat batch (SETL8_LIVE_HEARTBEAT_SECS=10): a position, no trades
+[  93.9s] PASS  D: seq 3 -> 4 with no order sent, position unchanged, in sync [4eLVc664Gb28RFGuCicqP5enNyYLvL2c75SnFQE2hZHWRJVmz8ZuhQoiKZNXUL3gQkzpdaFCaVvhcqaRZyBEiv5u]
+[ 104.4s] PASS  D: a second heartbeat, seq 5
+[ 104.4s] == 6. crash after confirm_pass in phase 2
+[ 123.4s] price moved 102400 -> 104857.60
+[ 127.2s] PASS  A: phase 2: close accepted (nonce 4)
+[ 129.1s] PASS  A: phase 2: closed balance 2739.542276
+[ 129.1s] -- serve started with SETL8_LIVE_CRASH_AFTER=confirm_pass
+[ 129.2s]   [serve] serve: live evaluator host on http://127.0.0.1:8797/ (cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7)
+[ 129.2s]   [serve] serve: open http://127.0.0.1:8797/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.
+[ 133.0s]   [serve] serve: SETL8_LIVE_CRASH_AFTER=confirm_pass: exiting here (test hook)
+[ 133.0s] PASS  A: POST /pass with SETL8_LIVE_CRASH_AFTER=confirm_pass: the host exited at the hook (exit code 86), the request got no answer
+[ 133.0s] -- serve started with SETL8_LIVE_CRASH_AFTER=finalize_pass
+[ 133.1s]   [serve] serve: live evaluator host on http://127.0.0.1:8797/ (cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7)
+[ 133.1s]   [serve] serve: open http://127.0.0.1:8797/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.
+[ 133.7s] PASS  A after the restart: evaluator frozen in phase 2, chain confirmed (pass state 2, proposed at 1794761645)
+[ 133.7s] PASS  A: POST /pass -> "already confirmed"
+[ 134.5s] PASS  A: POST /finalize before the delay is refused (HTTP 409, 6023 PassDelayNotElapsed)
+[ 134.5s] == 7. while the delay runs: limit, stop, cancel and set-SL/TP orders (B, phase 2)
+[ 134.6s] PASS  B: limit buy 0.01 BTC at 103809.02 accepted (nonce 5)
+[ 134.6s] PASS  B: the limit rests above no fill at 104857.6 (pending 1, no position)
+[ 134.7s] price moved 104857.6 -> 103284.74
+[ 139.4s] PASS  B: the limit filled when the price crossed: long 10000, entry 103295078475000000, seq 13 [4rQH5tN4fiXj28nCckhZA6JLzn4Xv9k94zw1Mk49ruZUsXk6PmQ8XKKXfFMreJixQxM9RLu8NGL15Js612Pn9Zsg]
+[ 139.5s] PASS  B: set SL at 102236.16 accepted (nonce 6)
+[ 141.7s] PASS  B: the position carries SL 102236160000000000
+[ 141.7s] price moved 103284.74 -> 101711.87
+[ 145.4s] PASS  B: the SL closed the position with no order sent: flat, balance 2499.793409 -> 2483.656308, seq 16 [2GdkQykJL8Poa1Tm2CPp8SuLtKvvr9gcGxnh42J3F9jqpjPm4DZtJqYo1hqc7EtJJhagHDt3aeTeCyCczNStdARa]
+[ 145.5s] PASS  B: stop buy 0.01 BTC at 102760.45 (above the market) accepted (nonce 7)
+[ 145.6s] price moved 101711.87 -> 103284.74
+[ 150.4s] PASS  B: the stop filled when the price rose through it: long 10000, entry 103295068474000000
+[ 150.5s] PASS  B: limit sell 0.01 BTC at 209715.20 (far above) accepted (nonce 8)
+[ 150.7s] PASS  B: cancel (target nonce 8) accepted (nonce 9)
+[ 152.8s] PASS  B: the pending sell limit is cancelled, the position is untouched
+[ 152.9s] PASS  B: close accepted (nonce 10)
+[ 155.4s] == 8. two traders at once, interleaved; one fails, the other does not notice
+[ 155.5s] PASS  B: market sell 0.01 BTC (short) accepted (nonce 11)
+[ 155.6s] PASS  C: market buy 0.1 BTC (long) accepted (nonce 1)
+[ 158.2s] PASS  B: market sell 0.01 BTC more accepted (nonce 12)
+[ 160.2s] PASS  B short -20000 (seq 28) and C long 100000 (seq 3), both in sync
+[ 160.2s] price moved 103284.74 -> 99979.63
+[ 163.8s] PASS  C: failed: StaticFloor, chain status 1, balance 2163.391061 [report_fail 3sbrXYEABFTmpsYMJ6iQ1JPqxjjt7sKU2HY9BMf9ffokrG8psVXKHBuaeQcAeDTH5u4n2NTbbX1A2tTBvRSEGuLW]
+[ 163.9s] PASS  B: still active, its position open, no error
+[ 164.0s] PASS  B: close accepted (nonce 13)
+[ 166.1s] PASS  B: closed and in sync at seq 35, balance 2515.071476
+[ 166.2s] PASS  C: an order on the failed account is refused (HTTP 422 the evaluator refused the order: AccountEnded)
+[ 166.2s] == 9. crash after finalize_pass
+[ 166.2s] waiting out the pass delay ...
+[ 225.1s]   [serve] serve: SETL8_LIVE_CRASH_AFTER=finalize_pass: exiting here (test hook)
+[ 225.1s] PASS  A: POST /finalize 91 s after the restart: the host exited at the hook after finalize_pass landed (exit code 86)
+[ 225.1s] PASS  claims.json holds no claim yet (the finalize was not written down)
+[ 225.1s] -- serve started without test hooks
+[ 225.2s]   [serve] serve: live evaluator host on http://127.0.0.1:8797/ (cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7)
+[ 225.2s]   [serve] serve: open http://127.0.0.1:8797/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.
+[ 225.8s] PASS  A after the restart: phase 3 started in the evaluator and on chain, not frozen, in sync
+[ 225.8s] PASS  claims.json now holds the claim AX483HfATArmbd7EkL3Da2zPKeB15tDtwg1HkiE2umBM of A
+[ 225.8s] PASS  A: a second POST /finalize is refused cleanly (HTTP 409: there is no confirmed pass waiting on this account (if a finalize had already landed, the account is now up to date: reload it))
+[ 229.4s] PASS  POST /settle: 1 claim, owed 200.000000; A's test USDC 969.880000 -> 1169.880000 (+200.000000); claims.json is empty again [settle_claims hkhV2QY8hGEVKMZqJyNioJeAcbXG98NL4t1sDZ82fwuwx1dHgFRLpgRAjB3ULQvhnWasTLNCfhy6RQnYceJrbcs]
+[ 229.4s] == 10. crash after the decision is logged, before any transaction
+[ 229.5s] PASS  A: phase 3: market buy 0.1 BTC accepted (nonce 5)
+[ 231.4s] holding 50 s (the quick-trade window is 45 s) ...
+[ 281.4s] price moved 99979.63 -> 102379.14
+[ 284.5s] PASS  A: phase 3: close accepted (nonce 6)
+[ 286.4s] PASS  A: phase 3: flat, in sync at seq 33, closed balance 2733.880240 (target 2700.000000)
+[ 286.4s] -- serve started with SETL8_LIVE_CRASH_AFTER=decision
+[ 286.5s]   [serve] serve: live evaluator host on http://127.0.0.1:8797/ (cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7)
+[ 286.5s]   [serve] serve: open http://127.0.0.1:8797/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.
+[ 287.8s]   [serve] serve: SETL8_LIVE_CRASH_AFTER=decision: exiting here (test hook)
+[ 287.8s] PASS  A: POST /pass with SETL8_LIVE_CRASH_AFTER=decision: the host exited at the hook (exit code 86), the request got no answer
+[ 287.8s] -- serve started without test hooks
+[ 287.8s]   [serve] serve: live evaluator host on http://127.0.0.1:8797/ (cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7)
+[ 287.8s]   [serve] serve: open http://127.0.0.1:8797/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.
+[ 291.1s] PASS  A after the restart: the logged decision was completed on load: exactly 1 confirm_pass sent by this process [opnzJSWoZzrmVtt2cvc7m4xzBLFBJ3faQkzXFWsEEgE1CxdTuvujH6Es7r8HToLmWRCzEqvCn5u7BBvpoDeSmmo], chain pass state 2
+[ 291.2s] PASS  A: POST /pass -> "already confirmed", still one confirm_pass
+[ 291.2s] == 11. a second /settle inside the vault's minimum gap
+[ 291.2s] waiting out the pass delay ...
+[ 385.3s] PASS  A: POST /finalize 94 s after the confirmation: phase 4, claim 9CwyvhYejTU8TTGqBW7WYtT1hZckKbsQXXK8k49oVq8 [wuuyNzDAf38U2avtrHw2Byi41SoJPVu76Q619Yy9aEpUxTRVNadMxrRym4NMvP1EFTWBFmigA9aNe4fkr5Tvavy]
+[ 386.1s] PASS  POST /settle again: HTTP 409 the vault's payout cycle cannot start yet: the minimum gap since its last cycle (5 days on chain) has not elapsed. Nothing was paid and nothing was started; the 1 queued claim(s) stay recorded and are paid by the next cycle. [vault error 6027 HeartbeatTooEarly]
+[ 386.8s] PASS  a third POST /settle gives the same answer (HTTP 409); the claim 9CwyvhYejTU8TTGqBW7WYtT1hZckKbsQXXK8k49oVq8 stays in claims.json; A's test USDC unchanged
+[ 386.9s] PASS  A: phase 4, in sync, unaffected by the refused payout cycle
+[ 386.9s] == 12. restart with a long log (D's position held 600 s)
+[ 609.0s] -- serve started without test hooks
+[ 609.0s]   [serve] serve: live evaluator host on http://127.0.0.1:8797/ (cluster localnet, lev HmkvQfgCMnihGzdZE1FTKVacZN76JS9bfEu2QBJBAdvY, evaluator 9kSc8VXbUgRKwxcVaqBPnraZzE5eLT2cGP8bcqy7Kpb7)
+[ 609.0s]   [serve] serve: open http://127.0.0.1:8797/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.
+[ 609.6s] PASS  D: position held 602 s, log 560 lines / 33522 bytes; the first GET /account after the restart took 46 ms; same seq 8 and head, in sync, position there
+[ 609.6s]    (a second GET /account, already loaded: 43 ms)
+[ 609.7s] PASS  D: close accepted (nonce 2)
+[ 612.4s] PASS  D: closed, in sync at seq 11, balance 2500.463684
+[ 612.4s] == result: 71 of 71 checks passed
