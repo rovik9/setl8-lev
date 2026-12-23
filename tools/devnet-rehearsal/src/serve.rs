@@ -28,6 +28,7 @@ use base64::Engine as _;
 use evaluator::codec::{IntentKind, OrderIntent, ORDER_LEN};
 use evaluator::{AccountParams, Batch, BatchPolicy, ChainView, Evaluator, PassDecision, ReplayCheck, SignedIntent, Status};
 use serde_json::{json, Value};
+use setl8_lev_trading::constants::{PASS_CONFIRMED, PASS_REQUESTED};
 use solana_message::Message;
 use solana_transaction::Transaction;
 
@@ -49,9 +50,6 @@ const WATCH_SECS: i64 = 120;
 const HEARTBEAT_SECS: i64 = 300;
 /// After a failed post the account waits this long before the next attempt.
 const RETRY_SECS: i64 = 10;
-/// `TradingAccount.pass_pending` values of the program (`constants.rs`).
-const PASS_REQUESTED: u8 = 1;
-const PASS_CONFIRMED: u8 = 2;
 /// Largest request body the server reads.
 const MAX_BODY: usize = 65_536;
 
@@ -65,7 +63,7 @@ fn hex(bytes: &[u8]) -> String {
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
     let s = s.trim();
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     let digit = |c: u8| -> Option<u8> {
