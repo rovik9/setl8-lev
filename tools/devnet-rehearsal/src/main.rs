@@ -18,6 +18,7 @@ pub mod rehearsal;
 pub mod report;
 pub mod runtime;
 pub mod scenarios;
+pub mod serve;
 pub mod state;
 pub mod stories;
 pub mod vaultview;
@@ -106,7 +107,7 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     if a.command.is_empty() {
-        return Err("usage: devnet-rehearsal --rpc-url U --cluster devnet|localnet --expect-genesis H --keys-dir D --work-dir W --vault-program P --lev-program P [--vault-so F --lev-so F --vault-commit C --verify-bin F --only S0,S1] <keys|pubkeys|needs|fund|distribute|run|payout|demo|status>".into());
+        return Err("usage: devnet-rehearsal --rpc-url U --cluster devnet|localnet --expect-genesis H --keys-dir D --work-dir W --vault-program P --lev-program P [--vault-so F --lev-so F --vault-commit C --verify-bin F --only S0,S1] <keys|pubkeys|needs|fund|distribute|run|payout|demo|status|serve>".into());
     }
     Ok(a)
 }
@@ -214,6 +215,7 @@ fn run() -> Result<i32, String> {
             Ok(0)
         }
         "run" => run_command(&mut r, &a),
+        "serve" => serve::serve_command(&mut r),
         "measure" => measure_command(&mut r, &a),
         other => Err(format!("unknown command {other}")),
     }

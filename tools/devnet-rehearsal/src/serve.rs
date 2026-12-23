@@ -1,0 +1,987 @@
+//! `serve`: the live evaluator host. One process that makes a purchased account tradeable end to end on a real cluster:
+//!
+//!   browser wallet signs an order (the 93-byte `SL8LEV|account|nonce|order` message)  ->  POST /order
+//!   -> the reference evaluator (`crates/evaluator`) executes it against a real mid price (Hyperliquid public feed)
+//!   -> the drained journal batches are posted with `post_journal` / `report_fail` by the evaluator key
+//!   -> the trader sends `request_advance` from the wallet, the evaluator answers with `confirm_pass` / `reject_pass`
+//!   -> after the pass delay anyone may `finalize_pass` (the keeper pays), which queues the vault claim
+//!   -> one vault heartbeat cycle pays the queued claims.
+//!
+//! DEVNET ONLY (or a local validator): the command inherits the driver's cluster guards. The keys are the throwaway keys of the
+//! keys directory, used only to sign. Nothing here prints a key, a key path or the RPC URL.
+//!
+//! What is real and what is not: the transactions, the journal, the rule engine and the vault payout are the real programs. The price
+//! is a real public mid price, but the on-chain `PriceProof` is NOT a signed oracle update (the deployed build checks its shape only),
+//! and the price feed is a single venue. Good enough for a devnet product run, not for mainnet.
+//!
+//! Recovery: every input of an account's evaluator (samples, clock ticks, accepted orders, drains, pass decisions) is appended to
+//! `<work>/live/<account>.jsonl`. On start the log is replayed; `Net::post` skips a batch the chain already holds and refuses to
+//! continue if the chain head differs from the replayed history.
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anchor_lang::solana_program::pubkey::Pubkey;
+use base64::Engine as _;
+use evaluator::codec::{IntentKind, OrderIntent, ORDER_LEN};
+use evaluator::{AccountParams, Batch, BatchPolicy, ChainView, Evaluator, PassDecision, ReplayCheck, SignedIntent, Status};
+use serde_json::{json, Value};
+use solana_message::Message;
+use solana_transaction::Transaction;
+
+use crate::cluster::wall_now;
+use crate::ix;
+use crate::live::{AcctRef, Ed25519Check, Net};
+use crate::rehearsal::Rehearsal;
+use crate::vaultview;
+
+/// Default bind address (loopback only).
+const DEFAULT_BIND: &str = "127.0.0.1:8797";
+/// Default price source: Hyperliquid's public info endpoint (`{"type":"allMids"}`), keyed by the launch symbols.
+const DEFAULT_PRICE_URL: &str = "https://api.hyperliquid.xyz/info";
+/// A fetched price older than this is not fed to an evaluator.
+const PRICE_FRESH_SECS: i64 = 3;
+/// A market stays sampled this long after an order named it.
+const WATCH_SECS: i64 = 120;
+/// A `Meta` heartbeat for an account that holds positions (the backend decision: every 5 minutes).
+const HEARTBEAT_SECS: i64 = 300;
+/// After a failed post the account waits this long before the next attempt.
+const RETRY_SECS: i64 = 10;
+/// `TradingAccount.pass_pending` values of the program (`constants.rs`).
+const PASS_REQUESTED: u8 = 1;
+const PASS_CONFIRMED: u8 = 2;
+/// Largest request body the server reads.
+const MAX_BODY: usize = 65_536;
+
+const UI: &str = include_str!("serve_ui.html");
+
+// ---------------------------------------------------------------------------------------------------- small helpers
+
+fn hex(bytes: &[u8]) -> String {
+    evaluator::codec::hex(bytes)
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim();
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    let digit = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    s.as_bytes().chunks(2).map(|p| Some(digit(p[0])? << 4 | digit(p[1])?)).collect()
+}
+
+/// A decimal price string (`"104123.5"`) as 1e-12 USD. No floats. `None` for anything that is not a positive decimal.
+pub fn parse_e12(s: &str) -> Option<u64> {
+    let s = s.trim();
+    let (int, frac) = s.split_once('.').unwrap_or((s, ""));
+    if int.is_empty() || !int.bytes().all(|b| b.is_ascii_digit()) || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut frac12: String = frac.chars().take(12).collect();
+    while frac12.len() < 12 {
+        frac12.push('0');
+    }
+    let v = int.parse::<u64>().ok()?.checked_mul(1_000_000_000_000)?.checked_add(frac12.parse::<u64>().ok()?)?;
+    (v > 0).then_some(v)
+}
+
+fn view_json(v: &ChainView) -> Value {
+    json!({"seq": v.seq, "hash": hex(&v.journal_hash), "b": v.b, "flat": v.flat, "phase": v.phase})
+}
+
+fn view_from(v: &Value) -> Option<ChainView> {
+    let hash: [u8; 32] = unhex(v.get("hash")?.as_str()?)?.try_into().ok()?;
+    Some(ChainView { seq: v.get("seq")?.as_u64()?, journal_hash: hash, b: v.get("b")?.as_i64()?, flat: v.get("flat")?.as_bool()?, phase: u8::try_from(v.get("phase")?.as_u64()?).ok()? })
+}
+
+fn policy(heartbeat: bool) -> BatchPolicy {
+    // legacy transactions only: `Net::post` sends without a lookup table
+    BatchPolicy { allow_lookup_table: false, ..BatchPolicy::MAX }.with_heartbeat(heartbeat)
+}
+
+// ---------------------------------------------------------------------------------------------------- one account
+
+struct Host {
+    a: AcctRef,
+    address: Pubkey,
+    ev: Evaluator,
+    log: PathBuf,
+    /// Drained batches the chain does not hold yet, in order.
+    unposted: Vec<Batch>,
+    /// market -> the second until which it is sampled although no position or pending order names it.
+    watch: BTreeMap<u16, i64>,
+    last_post: i64,
+    retry_at: i64,
+    max_nonce: u32,
+    error: Option<String>,
+    /// Signatures of this account's transactions sent by this process (newest last).
+    sigs: Vec<(String, String)>,
+}
+
+impl Host {
+    fn append(&self, line: &Value) -> Result<(), String> {
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&self.log).map_err(|e| format!("account log: {e}"))?;
+        writeln!(f, "{line}").map_err(|e| format!("account log: {e}"))?;
+        f.sync_data().map_err(|e| format!("account log: {e}"))
+    }
+
+    /// Applies one logged input to the evaluator (no chain access). `drain` entries move batches into `unposted`.
+    fn apply(&mut self, e: &Value) -> Result<(), String> {
+        let k = e.get("k").and_then(Value::as_str).unwrap_or("");
+        let int = |name: &str| e.get(name).and_then(Value::as_i64).ok_or_else(|| format!("log entry {k}: no {name}"));
+        match k {
+            "s" => {
+                let m = u16::try_from(int("m")?).map_err(|e| e.to_string())?;
+                let mid = e.get("mid").and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok()).ok_or("log entry s: no mid")?;
+                let _ = self.ev.on_sample_mid(m, int("sec")?, mid);
+            }
+            "t" => self.ev.tick(int("now")?),
+            "o" => {
+                let order: [u8; ORDER_LEN] = e.get("order").and_then(Value::as_str).and_then(unhex).and_then(|b| b.try_into().ok()).ok_or("log entry o: bad order")?;
+                let sig: [u8; 64] = e.get("sig").and_then(Value::as_str).and_then(unhex).and_then(|b| b.try_into().ok()).ok_or("log entry o: bad sig")?;
+                let nonce = u32::try_from(int("nonce")?).map_err(|e| e.to_string())?;
+                let _ = self.ev.on_order(&SignedIntent { nonce, order, sig });
+                self.max_nonce = self.max_nonce.max(nonce);
+            }
+            "d" => {
+                let hb = e.get("hb").and_then(Value::as_bool).unwrap_or(false);
+                let mut b = self.ev.drain_batches(&policy(hb));
+                self.unposted.append(&mut b);
+            }
+            "pass" => {
+                let view = e.get("view").and_then(view_from).ok_or("log entry pass: bad view")?;
+                let _ = self.ev.request_pass(int("now")?, &view, ReplayCheck::Skipped);
+            }
+            "phase" => {
+                let view = e.get("view").and_then(view_from).ok_or("log entry phase: bad view")?;
+                self.ev.phase_started(view.phase, &view).map_err(|e| format!("phase_started: {e}"))?;
+            }
+            "resolved" => self.ev.pass_resolved().map_err(|e| format!("pass_resolved: {e}"))?,
+            "ended" => self.ev.end_externally().map_err(|e| format!("end_externally: {e}"))?,
+            "open" => {}
+            other => return Err(format!("unknown log entry {other}")),
+        }
+        Ok(())
+    }
+
+    /// Applies and logs (the log is written first for `d`: a drain must never be lost once its batches may be on chain).
+    fn record(&mut self, e: Value) -> Result<(), String> {
+        self.append(&e)?;
+        self.apply(&e)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------- the server
+
+struct Server {
+    hosts: BTreeMap<String, Host>,
+    dir: PathBuf,
+    agent: ureq::Agent,
+    price_url: String,
+    mids: BTreeMap<u16, u64>,
+    mids_at: i64,
+    mock_proofs: bool,
+    web3_js: Option<PathBuf>,
+    /// Payout claims queued through this process: `[claim address, trader]`.
+    claims: Vec<(Pubkey, Pubkey)>,
+}
+
+type Reply = Result<Value, (u16, String)>;
+
+fn bad<T>(msg: impl Into<String>) -> Result<T, (u16, String)> {
+    Err((400, msg.into()))
+}
+
+fn chain_err(e: String) -> (u16, String) {
+    (502, e)
+}
+
+impl Server {
+    fn claims_path(&self) -> PathBuf {
+        self.dir.join("claims.json")
+    }
+
+    fn load_claims(&mut self) {
+        let Ok(text) = std::fs::read_to_string(self.claims_path()) else { return };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else { return };
+        for c in v.as_array().cloned().unwrap_or_default() {
+            let (Some(claim), Some(trader)) = (c.get(0).and_then(Value::as_str).and_then(|s| s.parse().ok()), c.get(1).and_then(Value::as_str).and_then(|s| s.parse().ok())) else { continue };
+            self.claims.push((claim, trader));
+        }
+    }
+
+    fn save_claims(&self) {
+        let v: Vec<Value> = self.claims.iter().map(|(c, t)| json!([c.to_string(), t.to_string()])).collect();
+        let _ = std::fs::write(self.claims_path(), Value::Array(v).to_string());
+    }
+
+    fn refresh_mids(&mut self, r: &Rehearsal, now: i64) {
+        if now - self.mids_at < 1 {
+            return;
+        }
+        let Ok(resp) = self.agent.post(&self.price_url).send_json(json!({"type": "allMids"})) else { return };
+        let Ok(v) = resp.into_json::<Value>() else { return };
+        let mut any = false;
+        for m in &r.launch.markets {
+            if let Some(p) = v.get(&m.symbol).and_then(Value::as_str).and_then(parse_e12) {
+                self.mids.insert(m.args.market_id, p);
+                any = true;
+            }
+        }
+        if any {
+            self.mids_at = now;
+        }
+    }
+
+    fn fresh_mid(&self, m: u16, now: i64) -> Option<u64> {
+        if now - self.mids_at > PRICE_FRESH_SECS {
+            return None;
+        }
+        self.mids.get(&m).copied()
+    }
+
+    /// Loads (or creates) the evaluator of an account and replays its log.
+    fn open(&mut self, r: &mut Rehearsal, trader: Pubkey, challenge_id: u64) -> Result<String, String> {
+        let address = r.ids.acct(&trader, challenge_id);
+        let key = address.to_string();
+        if self.hosts.contains_key(&key) {
+            return Ok(key);
+        }
+        let on = r.trading_account(&trader, challenge_id)?;
+        let log = self.dir.join(format!("{key}.jsonl"));
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        let lines: Vec<Value> = text.lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).map_err(|e| format!("account log: {e}"))).collect::<Result<_, _>>()?;
+        let header = match lines.first() {
+            Some(h) => h.clone(),
+            None => {
+                if on.seq != 0 {
+                    return Err(format!("this account already has journal history (seq {}) that this server did not write, so its evaluator cannot be rebuilt here", on.seq));
+                }
+                if on.status != 0 {
+                    return Err("this account is not active".into());
+                }
+                let tier = r.launch.tiers().iter().position(|t| t.0 == on.size_s).ok_or("the account size is not a tier of the launch rule set")?;
+                json!({"k": "open", "trader": trader.to_string(), "challenge_id": challenge_id, "phase": on.phase, "tier": tier, "opened_time": on.created_at})
+            }
+        };
+        let field = |n: &str| header.get(n).and_then(Value::as_i64).ok_or_else(|| format!("account log header: no {n}"));
+        let params = AccountParams {
+            account: address.to_bytes(),
+            trader: trader.to_bytes(),
+            challenge_id,
+            size_micro: i64::try_from(on.size_s).map_err(|e| e.to_string())?,
+            phase: u8::try_from(field("phase")?).map_err(|e| e.to_string())?,
+            tier_index: u8::try_from(field("tier")?).map_err(|e| e.to_string())?,
+            opened_time: field("opened_time")?,
+        };
+        let mut rules = r.launch.rules_cfg(self.mock_proofs);
+        rules.ruleset_version = on.ruleset_version;
+        let ev = Evaluator::new(rules, params, Box::new(Ed25519Check)).map_err(|e| format!("evaluator config: {e:?}"))?;
+        let a = AcctRef { name: format!("live-{}", &key[..key.len().min(8)]), trader, challenge_id };
+        let mut h = Host { a, address, ev, log, unposted: Vec::new(), watch: BTreeMap::new(), last_post: wall_now(), retry_at: 0, max_nonce: 0, error: None, sigs: Vec::new() };
+        if lines.is_empty() {
+            h.append(&header)?;
+        }
+        for e in lines.iter().skip(1) {
+            h.apply(e)?;
+        }
+        // what the replay drained is either on chain already (skipped by `post`) or still owed to it
+        self.flush(r, &mut h);
+        self.hosts.insert(key.clone(), h);
+        Ok(key)
+    }
+
+    /// Posts the drained batches in order. `false` when one could not be posted (it stays first in the queue).
+    fn flush(&mut self, r: &mut Rehearsal, h: &mut Host) -> bool {
+        while let Some(b) = h.unposted.first().cloned() {
+            let before = r.st.sigs.len();
+            match r.post(&h.a, &b) {
+                Ok(()) => {
+                    if let Some(s) = r.st.sigs.get(before) {
+                        h.sigs.push((s.label.clone(), s.sig.clone()));
+                    }
+                    h.unposted.remove(0);
+                    h.last_post = wall_now();
+                    h.error = None;
+                }
+                Err(e) => {
+                    h.error = Some(e);
+                    h.retry_at = wall_now() + RETRY_SECS;
+                    return false;
+                }
+            }
+        }
+        // the driver keeps every signature in memory and rewrites its state file on each send: keep it short
+        if r.st.sigs.len() > 400 {
+            let cut = r.st.sigs.len() - 200;
+            r.st.sigs.drain(..cut);
+        }
+        true
+    }
+
+    /// One evaluator step of an account: fresh samples for the markets it cares about, the clock, the drain, the posts.
+    fn step(&mut self, r: &mut Rehearsal, h: &mut Host, now: i64) {
+        if now < h.retry_at || !self.flush(r, h) {
+            return;
+        }
+        if let Some(f) = h.ev.fault() {
+            h.error = Some(format!("the evaluator stopped with an internal fault: {f:?}"));
+            return;
+        }
+        if h.ev.is_ended() {
+            return;
+        }
+        let mut interest: BTreeSet<u16> = h.ev.positions().keys().copied().collect();
+        interest.extend(h.ev.pending().iter().map(|p| p.intent.market));
+        h.watch.retain(|_, until| *until >= now);
+        interest.extend(h.watch.keys().copied());
+        if interest.is_empty() && h.ev.queued_events() == 0 {
+            return;
+        }
+        if now < h.ev.clock() {
+            return;
+        }
+        for m in interest {
+            if let Some(mid) = self.fresh_mid(m, now) {
+                if h.ev.on_sample_mid(m, now, mid).is_ok() {
+                    if let Err(e) = h.append(&json!({"k": "s", "m": m, "sec": now, "mid": mid.to_string()})) {
+                        h.error = Some(e);
+                        return;
+                    }
+                }
+            }
+        }
+        if now > h.ev.clock() {
+            if let Err(e) = h.record(json!({"k": "t", "now": now})) {
+                h.error = Some(e);
+                return;
+            }
+        }
+        let hb = !h.ev.positions().is_empty() && now - h.last_post >= HEARTBEAT_SECS;
+        if h.ev.queued_events() > 0 || hb {
+            if let Err(e) = h.record(json!({"k": "d", "hb": hb})) {
+                h.error = Some(e);
+                return;
+            }
+            self.flush(r, h);
+        }
+    }
+
+    fn cycle(&mut self, r: &mut Rehearsal) {
+        let now = wall_now();
+        self.refresh_mids(r, now);
+        let keys: Vec<String> = self.hosts.keys().cloned().collect();
+        for k in keys {
+            if let Some(mut h) = self.hosts.remove(&k) {
+                self.step(r, &mut h, now);
+                self.hosts.insert(k, h);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------ views
+
+    fn markets_json(&self, r: &Rehearsal, now: i64) -> Value {
+        let rules = r.launch.rules_cfg(self.mock_proofs);
+        let list: Vec<Value> = r
+            .launch
+            .markets
+            .iter()
+            .map(|m| {
+                let id = m.args.market_id;
+                let cfg = rules.market(id);
+                json!({
+                    "id": id,
+                    "symbol": m.symbol,
+                    "class": m.args.class,
+                    "qty_step": cfg.map(|c| c.qty_step),
+                    "qty_min": cfg.map(|c| c.qty_min),
+                    "leverage": cfg.and_then(|c| rules.leverage(c.class)),
+                    "mid_e12": self.fresh_mid(id, now).map(|p| p.to_string()),
+                })
+            })
+            .collect();
+        json!({"markets": list, "price_age_secs": now - self.mids_at, "price_source": "Hyperliquid public mid prices (single venue, not a signed oracle update)"})
+    }
+
+    fn account_json(&self, r: &Rehearsal, h: &Host, now: i64) -> Result<Value, String> {
+        let on = r.trading_account(&h.a.trader, h.a.challenge_id)?;
+        let st = h.ev.state();
+        let symbol = |m: u16| r.launch.markets.iter().find(|x| x.args.market_id == m).map(|x| x.symbol.clone()).unwrap_or_default();
+        let positions: Vec<Value> = h
+            .ev
+            .positions()
+            .iter()
+            .map(|(m, p)| {
+                let mid = self.fresh_mid(*m, now);
+                let upnl = mid.map(|mid| (i128::from(mid) - i128::from(p.p.avg_entry_e12)) * i128::from(p.p.qty) / 1_000_000_000_000).and_then(|v| i64::try_from(v).ok());
+                json!({"market": m, "symbol": symbol(*m), "qty": p.p.qty, "avg_entry_e12": p.p.avg_entry_e12.to_string(), "opened_at": p.p.opened_at, "sl_e12": p.sl.to_string(), "tp_e12": p.tp.to_string(), "mid_e12": mid.map(|x| x.to_string()), "indicative_pnl_micro": upnl})
+            })
+            .collect();
+        let pending: Vec<Value> = h.ev.pending().iter().map(|p| json!({"nonce": p.nonce, "market": p.intent.market, "kind": p.intent.kind as u8, "side": p.intent.side, "qty": p.intent.qty, "price_e12": p.intent.price_e12.to_string()})).collect();
+        let refusals: Vec<Value> = h.ev.refusals().iter().rev().take(10).map(|x| json!({"time": x.time, "nonce": x.nonce, "reason": format!("{:?}", x.reason)})).collect();
+        let status = match h.ev.status() {
+            Status::Active => "active".to_string(),
+            Status::Failed(why) => format!("failed: {why:?}"),
+        };
+        Ok(json!({
+            "account": h.address.to_string(),
+            "account_hex": hex(&h.address.to_bytes()),
+            "trader": h.a.trader.to_string(),
+            "challenge_id": h.a.challenge_id,
+            "next_nonce": h.max_nonce.saturating_add(1),
+            "server_time": now,
+            "evaluator": {
+                "status": status,
+                "phase": h.ev.phase(),
+                "size_micro": st.size_micro,
+                "balance_micro": st.b,
+                "static_floor_moved": st.latch,
+                "tight_mode": st.tight_on,
+                "tight_floor_micro": st.l_level,
+                "quick_tally_micro": st.q_tally,
+                "quick_headroom_micro": h.ev.quick_headroom(),
+                "lock_until": st.lock_until,
+                "flat": st.flat,
+                "seq": h.ev.seq(),
+                "head": hex(&h.ev.head()),
+                "trades_closed": h.ev.trades_closed(),
+                "frozen": h.ev.is_frozen(),
+                "ended": h.ev.is_ended(),
+                "queued_events": h.ev.queued_events(),
+                "unposted_batches": h.unposted.len(),
+                "positions": positions,
+                "pending_orders": pending,
+                "recent_refusals": refusals,
+            },
+            "chain": {
+                "seq": on.seq,
+                "head": hex(&on.journal_hash),
+                "balance_micro": on.b,
+                "phase": on.phase,
+                "status": on.status,
+                "flat": on.flat == 1,
+                "pass_pending": on.pass_pending,
+                "pass_requested_at": on.pass_requested_at,
+                "pass_proposed_at": on.pass_proposed_at,
+                "held": on.held == 1,
+                "next_request_id": on.next_request_id,
+                "in_sync": on.seq == h.ev.seq() && on.journal_hash == h.ev.head(),
+            },
+            "error": h.error,
+            "signatures": h.sigs.iter().rev().take(25).map(|(l, s)| json!({"label": l, "signature": s})).collect::<Vec<_>>(),
+        }))
+    }
+
+    // ------------------------------------------------------------------------------------------------ actions
+
+    fn target(q: &BTreeMap<String, String>, body: &Value) -> Result<(Pubkey, u64), (u16, String)> {
+        let get = |n: &str| body.get(n).and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|x| x.to_string()))).or_else(|| q.get(n).cloned());
+        let Some(trader) = get("trader").and_then(|s| s.parse::<Pubkey>().ok()) else { return bad("trader: a base58 wallet address is required") };
+        let Some(id) = get("challenge_id").and_then(|s| s.parse::<u64>().ok()) else { return bad("challenge_id: a number is required") };
+        Ok((trader, id))
+    }
+
+    fn with_host<T>(&mut self, r: &mut Rehearsal, trader: Pubkey, id: u64, f: impl FnOnce(&mut Server, &mut Rehearsal, &mut Host) -> Result<T, (u16, String)>) -> Result<T, (u16, String)> {
+        let key = self.open(r, trader, id).map_err(|e| (409, e))?;
+        let mut h = self.hosts.remove(&key).ok_or((500, "account vanished".to_string()))?;
+        let out = f(self, r, &mut h);
+        self.hosts.insert(key, h);
+        out
+    }
+
+    fn order(&mut self, r: &mut Rehearsal, body: &Value) -> Reply {
+        let (trader, id) = Self::target(&BTreeMap::new(), body)?;
+        let Some(order) = body.get("order").and_then(Value::as_str).and_then(unhex).and_then(|b| <[u8; ORDER_LEN]>::try_from(b).ok()) else { return bad("order: 48 bytes of hex are required") };
+        let Some(sig) = body.get("sig").and_then(Value::as_str).and_then(unhex).and_then(|b| <[u8; 64]>::try_from(b).ok()) else { return bad("sig: 64 bytes of hex are required") };
+        let Some(nonce) = body.get("nonce").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()) else { return bad("nonce: a number is required") };
+        let Some(intent) = OrderIntent::from_bytes(&order) else { return bad("the order bytes do not decode") };
+        let now = wall_now();
+        self.refresh_mids(r, now);
+        let mid = self.fresh_mid(intent.market, now);
+        self.with_host(r, trader, id, |_, _, h| {
+            if !h.unposted.is_empty() {
+                return Err((503, "the journal is behind the chain (a post is being retried); try again in a few seconds".into()));
+            }
+            let immediate = matches!(intent.kind, IntentKind::Market | IntentKind::Close);
+            if immediate && mid.is_none() {
+                return Err((503, "no fresh price for this market right now; the order was not accepted".into()));
+            }
+            if now >= h.ev.clock() {
+                if let Some(mid) = mid {
+                    if h.ev.on_sample_mid(intent.market, now, mid).is_ok() {
+                        h.append(&json!({"k": "s", "m": intent.market, "sec": now, "mid": mid.to_string()})).map_err(|e| (500, e))?;
+                    }
+                }
+            }
+            let s = SignedIntent { nonce, order, sig };
+            match h.ev.on_order(&s) {
+                Ok(()) => {
+                    h.append(&json!({"k": "o", "nonce": nonce, "order": hex(&order), "sig": hex(&sig)})).map_err(|e| (500, e))?;
+                    h.max_nonce = h.max_nonce.max(nonce);
+                    h.watch.insert(intent.market, now + WATCH_SECS);
+                    Ok(json!({"accepted": true, "nonce": nonce, "evaluator_second": h.ev.clock(), "note": "accepted; it executes when its second closes and is then posted on chain"}))
+                }
+                Err(why) => Err((422, format!("the evaluator refused the order: {why:?}"))),
+            }
+        })
+    }
+
+    /// The wallet as the purchase needs it: its SOL, its test USDC, its challenge counter and the accounts it already owns.
+    fn wallet(&mut self, r: &mut Rehearsal, q: &BTreeMap<String, String>) -> Reply {
+        let Some(trader) = q.get("trader").and_then(|s| s.parse::<Pubkey>().ok()) else { return bad("trader: a base58 wallet address is required") };
+        let profile = r.wallet_profile(&trader).map_err(chain_err)?;
+        let next = profile.as_ref().map_or(0, |p| p.next_challenge_id);
+        let mut accounts = Vec::new();
+        // the newest eight purchases are enough for the page
+        for id in next.saturating_sub(8)..next {
+            if let Ok(a) = r.trading_account(&trader, id) {
+                accounts.push(json!({"challenge_id": id, "account": r.ids.acct(&trader, id).to_string(), "size_micro": a.size_s, "phase": a.phase, "status": a.status, "seq": a.seq, "balance_micro": a.b}));
+            }
+        }
+        Ok(json!({
+            "trader": trader.to_string(),
+            "sol_lamports": r.c.balance(&trader).unwrap_or(0),
+            "test_usdc_micro": r.token_balance(&ix::ata(&trader, &r.usdc())),
+            "test_usdc_mint": r.usdc().to_string(),
+            "next_challenge_id": next,
+            "active_accounts": profile.as_ref().map_or(0, |p| p.active_count),
+            "banned": profile.as_ref().is_some_and(|p| p.banned == 1),
+            "accounts": accounts,
+        }))
+    }
+
+    /// The account sizes on sale (`size`, `price`, the fee on top), from the rule set on chain.
+    fn tiers(&mut self, r: &mut Rehearsal) -> Reply {
+        let cfg = r.config().map_err(chain_err)?;
+        let rs = r.ruleset(cfg.current_ruleset).map_err(chain_err)?;
+        let tiers: Vec<Value> = r
+            .launch
+            .tiers()
+            .iter()
+            .enumerate()
+            .map(|(i, (size, cost))| {
+                let fee = engine::swap_fee_micro(*cost, rs.fee_bps).unwrap_or(0);
+                json!({"tier": i, "size_micro": size, "price_micro": cost, "fee_micro": fee, "total_micro": cost.saturating_add(fee)})
+            })
+            .collect();
+        Ok(json!({"ruleset_version": cfg.current_ruleset, "fee_bps": rs.fee_bps, "tiers": tiers, "currency": "test USDC (devnet)"}))
+    }
+
+    /// Devnet faucet for a trader wallet: its test-USDC token account (the keeper pays the rent), 1,000 test USDC from the test
+    /// mint, and 0.05 SOL from the keeper when the wallet holds less than that. Test tokens only: the keeper is the mint authority.
+    fn faucet(&mut self, r: &mut Rehearsal, body: &Value) -> Reply {
+        let Some(trader) = body.get("trader").and_then(Value::as_str).and_then(|s| s.parse::<Pubkey>().ok()) else { return bad("trader: a base58 wallet address is required") };
+        let keeper = r.keys.pubkey("keeper");
+        let usdc = r.usdc();
+        let ata = ix::ata(&trader, &usdc);
+        if r.token_balance(&ata) >= 5_000_000_000 {
+            return Err((409, "this wallet already holds 5,000 test USDC or more".into()));
+        }
+        let mut ixs = vec![ix::create_ata_idempotent(&keeper, &trader, &usdc), ix::mint_to(&usdc, &ata, &keeper, 1_000_000_000)];
+        if r.c.balance(&trader).unwrap_or(0) < 50_000_000 {
+            ixs.push(anchor_lang::solana_program::system_instruction::transfer(&keeper, &trader, 50_000_000));
+        }
+        let sent = r.send("live faucet (test USDC)", &ixs, "keeper", &[], false).map_err(|e| (502, e.text))?;
+        Ok(json!({"signature": sent.info.signature, "test_usdc_micro": r.token_balance(&ata), "sol_lamports": r.c.balance(&trader).unwrap_or(0)}))
+    }
+
+    /// The unsigned `open_account` transaction (the purchase) for the trader's wallet: the trader pays the price and the fee in test USDC.
+    fn open_account_tx(&mut self, r: &mut Rehearsal, q: &BTreeMap<String, String>) -> Reply {
+        let Some(trader) = q.get("trader").and_then(|s| s.parse::<Pubkey>().ok()) else { return bad("trader: a base58 wallet address is required") };
+        let Some(tier) = q.get("tier").and_then(|s| s.parse::<u8>().ok()) else { return bad("tier: a number is required") };
+        let tiers = r.launch.tiers();
+        let Some((size, cost)) = tiers.get(usize::from(tier)).copied() else { return bad("no such tier") };
+        let cfg = r.config().map_err(chain_err)?;
+        let rs = r.ruleset(cfg.current_ruleset).map_err(chain_err)?;
+        let fee = engine::swap_fee_micro(cost, rs.fee_bps).map_err(|e| (500, format!("{e:?}")))?;
+        let next = r.wallet_profile(&trader).map_err(chain_err)?.map_or(0, |p| p.next_challenge_id);
+        let (vs, usdc) = (r.vault_state(), r.usdc());
+        let pay = ix::Pay { vault_state: vs, trader_token: ix::ata(&trader, &usdc), mint: usdc, pool: r.ids.pool(&vs, &usdc), vault_sl8_token: ix::ata(&r.keys.pubkey("vault-admin-sl8"), &usdc), fee_token: ix::ata(&r.fee_wallet(), &usdc) };
+        if r.token_balance(&pay.trader_token) < cost.saturating_add(fee) {
+            return Err((409, "the wallet does not hold enough test USDC for this size: use the faucet first".into()));
+        }
+        let ixs = [ix::compute_budget_limit(400_000), ix::open_account(&r.ids, &trader, cfg.current_ruleset, next, &pay, tier)];
+        let bh = r.c.latest_blockhash().map_err(|e| chain_err(e.to_string()))?;
+        let tx = Transaction::new_unsigned(Message::new_with_blockhash(&ixs, Some(&trader), &bh));
+        let bytes = bincode::serialize(&tx).map_err(|e| (500, e.to_string()))?;
+        Ok(json!({
+            "transaction_base64": base64::engine::general_purpose::STANDARD.encode(bytes),
+            "instruction": "open_account",
+            "challenge_id": next,
+            "account": r.ids.acct(&trader, next).to_string(),
+            "size_micro": size,
+            "price_micro": cost,
+            "fee_micro": fee,
+            "total_micro": cost.saturating_add(fee),
+        }))
+    }
+
+    /// The unsigned `request_advance` transaction for the trader's wallet (fee payer: the trader).
+    fn request_advance_tx(&mut self, r: &mut Rehearsal, q: &BTreeMap<String, String>) -> Reply {
+        let (trader, id) = Self::target(q, &Value::Null)?;
+        let ixn = ix::request_advance(&r.ids, &trader, id);
+        let bh = r.c.latest_blockhash().map_err(|e| chain_err(e.to_string()))?;
+        let tx = Transaction::new_unsigned(Message::new_with_blockhash(&[ixn], Some(&trader), &bh));
+        let bytes = bincode::serialize(&tx).map_err(|e| (500, e.to_string()))?;
+        Ok(json!({"transaction_base64": base64::engine::general_purpose::STANDARD.encode(bytes), "instruction": "request_advance", "fee_payer": trader.to_string()}))
+    }
+
+    /// After the trader's `request_advance` landed: the evaluator decides, then `confirm_pass` or `reject_pass`.
+    fn pass(&mut self, r: &mut Rehearsal, body: &Value) -> Reply {
+        let (trader, id) = Self::target(&BTreeMap::new(), body)?;
+        self.with_host(r, trader, id, |srv, r, h| {
+            if !srv.flush(r, h) || h.ev.queued_events() > 0 {
+                return Err((503, "the journal is not fully posted yet; try again in a few seconds".into()));
+            }
+            let on = r.trading_account(&trader, id).map_err(chain_err)?;
+            match on.pass_pending {
+                PASS_REQUESTED => {}
+                PASS_CONFIRMED => return Ok(json!({"decision": "already confirmed", "pass_proposed_at": on.pass_proposed_at})),
+                _ => return Err((409, "no pass is requested on chain: send request_advance from the wallet first".into())),
+            }
+            let view = r.view(&h.a).map_err(chain_err)?;
+            let now = wall_now().max(h.ev.clock());
+            h.append(&json!({"k": "pass", "now": now, "view": view_json(&view)})).map_err(|e| (500, e))?;
+            let dec = h.ev.request_pass(now, &view, ReplayCheck::Skipped);
+            let before = r.st.sigs.len();
+            let out = match dec {
+                PassDecision::Confirm => {
+                    r.confirm_pass(&h.a, now + 1).map_err(chain_err)?;
+                    if h.ev.phase() == 1 {
+                        // a phase-1 confirmation starts phase 2 at once
+                        let fresh = ChainView { b: h.ev.account().size_micro, flat: true, phase: 2, ..view };
+                        h.record(json!({"k": "phase", "view": view_json(&fresh)})).map_err(|e| (500, e))?;
+                        json!({"decision": "confirmed", "phase": 2, "note": "phase 1 pays nothing; phase 2 has started"})
+                    } else {
+                        json!({"decision": "confirmed", "note": "the pass waits out the pass delay; then press Finalize"})
+                    }
+                }
+                PassDecision::Reject(why) => {
+                    r.reject_pass(&h.a, now + 1, why as u8).map_err(chain_err)?;
+                    h.record(json!({"k": "resolved"})).map_err(|e| (500, e))?;
+                    json!({"decision": "rejected", "reason": crate::live::reject_name(why)})
+                }
+            };
+            if let Some(s) = r.st.sigs.get(before) {
+                h.sigs.push((s.label.clone(), s.sig.clone()));
+            }
+            Ok(out)
+        })
+    }
+
+    /// `finalize_pass` once the delay has elapsed (permissionless; the keeper pays). Queues the vault claim and starts the next phase.
+    fn finalize(&mut self, r: &mut Rehearsal, body: &Value) -> Reply {
+        let (trader, id) = Self::target(&BTreeMap::new(), body)?;
+        let claim = self.with_host(r, trader, id, |_, r, h| {
+            let on = r.trading_account(&trader, id).map_err(chain_err)?;
+            if on.pass_pending != PASS_CONFIRMED {
+                return Err((409, "there is no confirmed pass waiting on this account".into()));
+            }
+            let evaluator = r.keys.pubkey("evaluator");
+            // the vault's activity clock is refreshed first (a throttled or refused touch is not an error here)
+            let touch = ix::touch_activity(&r.ids, &evaluator, &trader, id);
+            let _ = r.send(&format!("touch_activity {}", h.a.name), &[touch], "evaluator", &[], false);
+            let vs = r.vault_state();
+            let ixn = ix::finalize_pass(&r.ids, &r.keys.pubkey("keeper"), &trader, id, on.next_request_id, &vs);
+            let sent = r.send(&format!("finalize_pass {}", h.a.name), &[ixn], "keeper", &[], false).map_err(|e| (if e.code.is_some() { 409 } else { 502 }, e.text))?;
+            h.sigs.push(("finalize_pass".into(), sent.info.signature.clone()));
+            let after = r.trading_account(&trader, id).map_err(chain_err)?;
+            if after.status == 0 && after.phase > on.phase {
+                let fresh = ChainView { seq: after.seq, journal_hash: after.journal_hash, b: after.b, flat: true, phase: after.phase };
+                h.record(json!({"k": "phase", "view": view_json(&fresh)})).map_err(|e| (500, e))?;
+            } else {
+                h.record(json!({"k": "ended"})).map_err(|e| (500, e))?;
+            }
+            let vts = r.ids.vault_trader_state(&trader, id);
+            Ok((r.ids.claim(&vts, on.next_request_id), sent.info.signature, after.phase))
+        })?;
+        let exists = r.exists(&claim.0);
+        if exists && !self.claims.iter().any(|c| c.0 == claim.0) {
+            self.claims.push((claim.0, trader));
+            self.save_claims();
+        }
+        Ok(json!({"signature": claim.1, "phase": claim.2, "claim": exists.then(|| claim.0.to_string()), "note": "the payout is queued in the vault; a heartbeat cycle (Settle) pays it"}))
+    }
+
+    /// One vault heartbeat cycle for the claims queued through this process: reconcile, begin, settle, finalize (all permissionless).
+    fn settle(&mut self, r: &mut Rehearsal) -> Reply {
+        let keeper = r.keys.pubkey("keeper");
+        let (usdc, usdt) = (r.usdc(), r.usdt());
+        let vs_key = r.vault_state();
+        let (pool_c, pool_t) = (r.ids.pool(&vs_key, &usdc), r.ids.pool(&vs_key, &usdt));
+        let mut open: Vec<(Pubkey, Pubkey, u64)> = Vec::new();
+        for (claim, trader) in &self.claims {
+            if let Some(c) = r.c.account(claim).map_err(|e| chain_err(e.to_string()))?.and_then(|a| vaultview::parse_claim(&a.data)) {
+                open.push((*claim, *trader, c.owed));
+            }
+        }
+        if open.is_empty() {
+            self.claims.clear();
+            self.save_claims();
+            return Ok(json!({"paid": 0, "note": "no open claim was queued through this server"}));
+        }
+        let send = |r: &mut Rehearsal, label: &str, ixs: &[anchor_lang::solana_program::instruction::Instruction]| r.send(label, ixs, "keeper", &[], false).map(|s| s.info.signature).map_err(|e| (if e.code.is_some() { 409 } else { 502 }, e.text));
+        let mut sigs: Vec<Value> = Vec::new();
+        for (_, trader, _) in &open {
+            for mint in [&usdc, &usdt] {
+                if !r.exists(&ix::ata(trader, mint)) {
+                    send(r, "create_ata trader", &[ix::create_ata_idempotent(&keeper, trader, mint)])?;
+                }
+            }
+        }
+        let vs0 = r.vault_view().map_err(chain_err)?;
+        // devnet only: the keeper is the test mint's authority; a short pool is topped up so the queue is paid in full
+        let short = crate::payout::pool_shortfall(vs0.open_claims_total, r.token_balance(&pool_c), r.token_balance(&pool_t));
+        if short > 0 {
+            let mint = ix::mint_to(&usdc, &pool_c, &keeper, short);
+            sigs.push(json!({"label": "mint_to pool (test tokens)", "signature": send(r, "mint_to pool (live payout shortfall)", &[mint])?}));
+        }
+        if !vs0.cycle_active {
+            let reconcile = ix::reconcile_product(&r.ids, &keeper);
+            sigs.push(json!({"label": "reconcile_product", "signature": send(r, "reconcile_product", &[reconcile])?}));
+            let begin = ix::begin_heartbeat(&r.ids, &keeper, &vs_key, &pool_c, &pool_t);
+            sigs.push(json!({"label": "begin_heartbeat", "signature": send(r, "begin_heartbeat", &[begin])?}));
+        }
+        let triples: Vec<[Pubkey; 3]> = open.iter().map(|(claim, trader, _)| [*claim, ix::ata(trader, &usdc), ix::ata(trader, &usdt)]).collect();
+        for batch in crate::payout::batches(&triples) {
+            let ixs = [ix::compute_budget_limit(400_000), ix::settle_claims(&r.ids, &keeper, &vs_key, &usdc, &usdt, &pool_c, &pool_t, &batch)];
+            sigs.push(json!({"label": "settle_claims", "signature": send(r, "settle_claims (live)", &ixs)?}));
+        }
+        let finalize = ix::finalize_heartbeat(&r.ids, &keeper, &vs_key, &pool_c, &pool_t);
+        sigs.push(json!({"label": "finalize_heartbeat", "signature": send(r, "finalize_heartbeat", &[finalize])?}));
+        let owed: u64 = open.iter().map(|x| x.2).sum();
+        self.claims.retain(|(claim, _)| r.exists(claim));
+        self.save_claims();
+        Ok(json!({"claims": open.len(), "owed_micro": owed, "still_open": self.claims.len(), "signatures": sigs}))
+    }
+
+    // ------------------------------------------------------------------------------------------------ routing
+
+    fn route(&mut self, r: &mut Rehearsal, req: &Req) -> (u16, &'static str, Vec<u8>) {
+        let json_body = || serde_json::from_slice::<Value>(&req.body).unwrap_or(Value::Null);
+        let now = wall_now();
+        let reply: Reply = match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/") => return (200, "text/html; charset=utf-8", UI.as_bytes().to_vec()),
+            ("GET", "/web3.js") => {
+                return match self.web3_js.as_ref().and_then(|p| std::fs::read(p).ok()) {
+                    Some(b) => (200, "application/javascript", b),
+                    None => (404, "text/plain", b"web3.js is not configured (SETL8_LIVE_WEB3_JS)".to_vec()),
+                };
+            }
+            ("GET", "/health") => Ok(json!({"ok": true, "cluster": r.st.cluster, "genesis": r.st.genesis, "lev_program": r.ids.lev.to_string(), "vault_program": r.ids.vault.to_string(), "evaluator": r.keys.pubkey("evaluator").to_string(), "accounts_loaded": self.hosts.len(), "price_age_secs": now - self.mids_at})),
+            ("GET", "/markets") => {
+                self.refresh_mids(r, now);
+                Ok(self.markets_json(r, now))
+            }
+            ("GET", "/account") => Self::target(&req.query, &Value::Null).and_then(|(t, id)| self.with_host(r, t, id, |srv, r, h| srv.account_json(r, h, now).map_err(chain_err))),
+            ("GET", "/tx/request-advance") => self.request_advance_tx(r, &req.query),
+            ("GET", "/tx/open-account") => self.open_account_tx(r, &req.query),
+            ("GET", "/wallet") => self.wallet(r, &req.query),
+            ("GET", "/tiers") => self.tiers(r),
+            ("POST", "/faucet") => self.faucet(r, &json_body()),
+            ("POST", "/order") => self.order(r, &json_body()),
+            ("POST", "/pass") => self.pass(r, &json_body()),
+            ("POST", "/finalize") => self.finalize(r, &json_body()),
+            ("POST", "/settle") => self.settle(r),
+            _ => Err((404, "not found".into())),
+        };
+        match reply {
+            Ok(v) => (200, "application/json", v.to_string().into_bytes()),
+            Err((code, msg)) => (code, "application/json", json!({"error": msg}).to_string().into_bytes()),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------- http
+
+struct Req {
+    method: String,
+    path: String,
+    query: BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+fn parse_head(head: &str) -> Option<(String, String, BTreeMap<String, String>, usize)> {
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next()?.split(' ');
+    let method = first.next()?.to_string();
+    let target = first.next()?.to_string();
+    let mut len = 0usize;
+    for l in lines {
+        if let Some((k, v)) = l.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                len = v.trim().parse().ok()?;
+            }
+        }
+    }
+    let (path, q) = target.split_once('?').unwrap_or((target.as_str(), ""));
+    let query = q.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    Some((method, path.to_string(), query, len))
+}
+
+fn read_request(s: &mut TcpStream) -> Option<Req> {
+    s.set_nonblocking(false).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    s.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let head_end = loop {
+        if let Some(p) = find(&buf, b"\r\n\r\n") {
+            break p;
+        }
+        if buf.len() > MAX_BODY {
+            return None;
+        }
+        let n = s.read(&mut tmp).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    };
+    let (method, path, query, len) = parse_head(&String::from_utf8_lossy(&buf[..head_end]))?;
+    if len > MAX_BODY {
+        return None;
+    }
+    let mut body = buf[head_end + 4..].to_vec();
+    while body.len() < len {
+        let n = s.read(&mut tmp).ok()?;
+        if n == 0 {
+            return None;
+        }
+        body.extend_from_slice(&tmp[..n]);
+    }
+    body.truncate(len);
+    Some(Req { method, path, query, body })
+}
+
+fn respond(s: &mut TcpStream, code: u16, ctype: &str, body: &[u8]) {
+    let reason = match code {
+        200 => "OK",
+        400 => "Bad Request",
+        404 => "Not Found",
+        409 => "Conflict",
+        422 => "Unprocessable Entity",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "Error",
+    };
+    let head = format!("HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", body.len());
+    let _ = s.write_all(head.as_bytes());
+    let _ = s.write_all(body);
+    let _ = s.flush();
+}
+
+// ---------------------------------------------------------------------------------------------------- the command
+
+/// Runs until the process is stopped. Settings come from the environment (all optional): `SETL8_LIVE_BIND` (default 127.0.0.1:8797),
+/// `SETL8_LIVE_PRICE_URL`, `SETL8_LIVE_WEB3_JS` (path of `@solana/web3.js/lib/index.iife.min.js`, served to the page at /web3.js),
+/// `SETL8_LIVE_MOCK_PROOFS=1` (mock price proofs, source 255, instead of each market's real source format).
+pub fn serve_command(r: &mut Rehearsal) -> Result<i32, String> {
+    let dir = r.work.join("live");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("live directory: {e}"))?;
+    // the rehearsal's own state.json is never rewritten by this command
+    r.st_path = dir.join("driver-state.json");
+    r.st.sigs.clear();
+    r.quiet = true;
+    // fail early when the deployment is not there
+    r.config()?;
+    let bind = std::env::var("SETL8_LIVE_BIND").unwrap_or_else(|_| DEFAULT_BIND.to_string());
+    if !(bind.starts_with("127.0.0.1:") || bind.starts_with("localhost:") || bind.starts_with("[::1]:")) {
+        return Err("SETL8_LIVE_BIND must be a loopback address: this server signs with the evaluator and keeper keys and has no login".into());
+    }
+    let listener = TcpListener::bind(&bind).map_err(|e| format!("bind {bind}: {e}"))?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let mut srv = Server {
+        hosts: BTreeMap::new(),
+        dir,
+        agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).build(),
+        price_url: std::env::var("SETL8_LIVE_PRICE_URL").unwrap_or_else(|_| DEFAULT_PRICE_URL.to_string()),
+        mids: BTreeMap::new(),
+        mids_at: 0,
+        mock_proofs: std::env::var("SETL8_LIVE_MOCK_PROOFS").is_ok_and(|v| v == "1"),
+        web3_js: std::env::var("SETL8_LIVE_WEB3_JS").ok().map(PathBuf::from).filter(|p| Path::new(p).is_file()),
+        claims: Vec::new(),
+    };
+    srv.load_claims();
+    println!("serve: live evaluator host on http://{bind}/ (cluster {}, lev {}, evaluator {})", r.st.cluster, r.ids.lev, r.keys.pubkey("evaluator"));
+    println!("serve: open http://{bind}/ in the browser that holds the trader wallet (wallet network: devnet). Stop with Ctrl-C.");
+    let mut next_cycle = 0i64;
+    loop {
+        match listener.accept() {
+            Ok((mut s, _)) => {
+                if let Some(req) = read_request(&mut s) {
+                    let (code, ctype, body) = srv.route(r, &req);
+                    respond(&mut s, code, ctype, &body);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(40)),
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
+        }
+        if wall_now() >= next_cycle {
+            srv.cycle(r);
+            next_cycle = wall_now() + 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimal_prices_become_e12_without_floats() {
+        assert_eq!(parse_e12("104123.5"), Some(104_123_500_000_000_000));
+        assert_eq!(parse_e12("0.000012345678"), Some(12_345_678));
+        assert_eq!(parse_e12("60000"), Some(60_000_000_000_000_000));
+        // more than 12 decimals are cut, never rounded up
+        assert_eq!(parse_e12("1.0000000000019"), Some(1_000_000_000_001));
+        for bad in ["", ".5", "-1", "1e5", "abc", "0", "0.0", "1.2.3", "99999999999999999999"] {
+            assert_eq!(parse_e12(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn hex_round_trips_and_refuses_junk() {
+        assert_eq!(unhex("00ff10Ab"), Some(vec![0, 255, 16, 171]));
+        assert_eq!(unhex(&hex(&[1, 2, 3])), Some(vec![1, 2, 3]));
+        assert_eq!(unhex("abc"), None);
+        assert_eq!(unhex("zz"), None);
+    }
+
+    #[test]
+    fn a_request_head_yields_method_path_query_and_length() {
+        let (m, p, q, len) = parse_head("POST /order?x=1&trader=abc HTTP/1.1\r\nHost: x\r\ncontent-length: 12").unwrap();
+        assert_eq!((m.as_str(), p.as_str(), len), ("POST", "/order", 12));
+        assert_eq!(q.get("trader").map(String::as_str), Some("abc"));
+        let (_, p, q, len) = parse_head("GET / HTTP/1.1").unwrap();
+        assert_eq!((p.as_str(), q.len(), len), ("/", 0, 0));
+        assert!(parse_head("").is_none());
+    }
+
+    #[test]
+    fn a_chain_view_survives_the_log() {
+        let v = ChainView { seq: 7, journal_hash: [9; 32], b: 2_500_000_000, flat: true, phase: 2 };
+        assert_eq!(view_from(&view_json(&v)), Some(v));
+        assert_eq!(view_from(&json!({"seq": 1})), None);
+    }
+
+    #[test]
+    fn the_live_batches_never_ask_for_a_lookup_table() {
+        assert!(!policy(false).allow_lookup_table && !policy(false).heartbeat);
+        assert!(policy(true).heartbeat);
+    }
+}

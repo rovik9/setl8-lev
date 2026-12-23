@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setl8 live terminal (devnet)</title>
+<style>
+  :root { --bg:#08080f; --panel:#12121c; --line:#262636; --text:#e8e8f0; --dim:#9a9ab0; --accent:#7c3aed; --good:#22c55e; --bad:#ef4444; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; }
+  .tag { font-size:12px; color:var(--dim); border:1px solid var(--line); border-radius:999px; padding:2px 10px; }
+  main { display:grid; grid-template-columns:repeat(auto-fit, minmax(330px, 1fr)); gap:14px; padding:14px 20px 40px; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; min-width:0; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:0 0 10px; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:7px; padding:8px 12px; font:inherit; cursor:pointer; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--text); }
+  button.buy { background:var(--good); color:#04130a; } button.sell { background:var(--bad); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  input, select { background:#0c0c14; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:7px 9px; font:inherit; width:100%; }
+  label { display:block; font-size:12px; color:var(--dim); margin:8px 0 3px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; } .row > * { flex:1 1 auto; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  td, th { padding:5px 6px; border-bottom:1px solid var(--line); text-align:left; font-size:13px; overflow-wrap:anywhere; }
+  th { color:var(--dim); font-weight:500; }
+  .num { text-align:right; } .good { color:var(--good); } .bad { color:var(--bad); } .dim { color:var(--dim); }
+  .mono { font-family: ui-monospace, "JetBrains Mono", Menlo, monospace; font-size:12px; }
+  #msg { margin:0 20px; padding:9px 12px; border-radius:8px; border:1px solid var(--line); display:none; overflow-wrap:anywhere; }
+  #msg.err { display:block; border-color:var(--bad); color:#fecaca; } #msg.ok { display:block; border-color:var(--good); color:#bbf7d0; }
+  a { color:#a78bfa; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Setl8 live terminal</h1>
+  <span class="tag">Solana devnet · test tokens only</span>
+  <span class="tag" id="price-tag">prices: loading</span>
+  <span style="flex:1"></span>
+  <span class="mono dim" id="wallet-label">no wallet</span>
+  <button id="connect">Connect wallet</button>
+</header>
+<p id="msg"></p>
+<main>
+  <section>
+    <h2>1 · Wallet and account</h2>
+    <table><tbody id="wallet-table"><tr><td class="dim">Connect a wallet set to devnet.</td></tr></tbody></table>
+    <div class="row" style="margin-top:10px">
+      <button class="ghost" id="faucet" disabled>Get test USDC</button>
+    </div>
+    <label for="tier">Buy a challenge account</label>
+    <div class="row"><select id="tier"></select><button id="buy-account" disabled>Buy</button></div>
+    <label for="challenge">Account to trade</label>
+    <div class="row"><select id="challenge"></select><button class="ghost" id="load" disabled>Open</button></div>
+  </section>
+
+  <section>
+    <h2>2 · Order</h2>
+    <label for="market">Market</label>
+    <select id="market"></select>
+    <p class="dim" id="market-info">&nbsp;</p>
+    <label for="qty">Quantity (base units, e.g. 0.01)</label>
+    <input id="qty" inputmode="decimal" value="0.01">
+    <div class="row" style="margin-top:10px">
+      <button class="buy" id="buy" disabled>Buy / Long</button>
+      <button class="sell" id="sell" disabled>Sell / Short</button>
+      <button class="ghost" id="close" disabled>Close position</button>
+    </div>
+    <p class="dim">Market and close orders only on this page. Each order is signed by your wallet as a message (no funds move), executed by the evaluator at the next price, then written to the chain.</p>
+  </section>
+
+  <section>
+    <h2>3 · Account state</h2>
+    <table><tbody id="state-table"><tr><td class="dim">Open an account.</td></tr></tbody></table>
+    <h2 style="margin-top:14px">Positions</h2>
+    <table><thead><tr><th>Market</th><th class="num">Qty</th><th class="num">Entry</th><th class="num">Mid</th><th class="num">P&amp;L (indicative)</th></tr></thead><tbody id="positions"></tbody></table>
+  </section>
+
+  <section>
+    <h2>4 · Pass and payout</h2>
+    <p class="dim">A phase passes when the closed balance is at least +8% with no open position. Phase 1 pays nothing. From phase 2 the pass waits one day on chain, then Finalize queues the payout in the vault and Settle runs one vault payout cycle.</p>
+    <div class="row">
+      <button id="request-pass" disabled>Request pass (wallet transaction)</button>
+      <button class="ghost" id="finalize" disabled>Finalize</button>
+      <button class="ghost" id="settle" disabled>Settle payouts</button>
+    </div>
+    <h2 style="margin-top:14px">On-chain transactions (this session)</h2>
+    <table><tbody id="sigs"><tr><td class="dim">None yet.</td></tr></tbody></table>
+  </section>
+</main>
+<script src="/web3.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const explorer = (sig) => `https://explorer.solana.com/tx/${sig}?cluster=devnet`;
+let provider = null, trader = null, account = null, markets = [], timer = null;
+
+function say(text, ok) { const m = $("msg"); m.textContent = text; m.className = ok ? "ok" : "err"; }
+function clearMsg() { $("msg").className = ""; }
+function usd(micro) { if (micro === null || micro === undefined) return "–"; const n = Number(micro) / 1e6; return n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }); }
+function px(e12) { if (!e12) return "–"; const v = BigInt(e12); const whole = v / 1000000000000n; const frac = (v % 1000000000000n).toString().padStart(12, "0").slice(0, whole > 100n ? 2 : 6); return `${whole.toLocaleString("en-US")}.${frac}`; }
+const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+const fromHex = (h) => Uint8Array.from(h.match(/.{2}/g).map((x) => parseInt(x, 16)));
+const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({ error: `the server answered ${res.status}` }));
+  if (!res.ok) throw new Error(data.error || `the server answered ${res.status}`);
+  return data;
+}
+
+function findProvider() {
+  if (window.phantom && window.phantom.solana && window.phantom.solana.isPhantom) return window.phantom.solana;
+  if (window.bitkeep && window.bitkeep.solana) return window.bitkeep.solana;
+  if (window.solana) return window.solana;
+  return null;
+}
+
+// The 48-byte order the evaluator reads (little endian) and the message the wallet signs: "SL8LEV|" account "|" nonce "|" order.
+function orderBytes({ kind, market, side, qty }) {
+  const b = new Uint8Array(48); const v = new DataView(b.buffer);
+  v.setUint8(0, kind); v.setUint16(1, market, true); v.setUint8(3, side);
+  v.setBigUint64(4, BigInt(qty), true);
+  v.setBigInt64(40, BigInt(Math.floor(Date.now() / 1000)), true);
+  return b;
+}
+function signingMessage(accountHex, nonce, order) {
+  const acct = fromHex(accountHex); const head = new TextEncoder().encode("SL8LEV|");
+  const m = new Uint8Array(head.length + 32 + 1 + 4 + 1 + order.length); let o = 0;
+  m.set(head, o); o += head.length; m.set(acct, o); o += 32; m[o++] = 0x7c;
+  new DataView(m.buffer).setUint32(o, nonce, true); o += 4; m[o++] = 0x7c; m.set(order, o);
+  return m;
+}
+
+async function connect() {
+  clearMsg();
+  provider = findProvider();
+  if (!provider) return say("No Solana wallet found in this browser. Install Phantom or Bitget Wallet and switch it to devnet.");
+  const r = await provider.connect();
+  trader = (r && r.publicKey ? r.publicKey : provider.publicKey).toString();
+  $("wallet-label").textContent = trader;
+  $("connect").textContent = "Connected";
+  for (const id of ["faucet", "buy-account", "load", "settle"]) $(id).disabled = false;
+  await refreshWallet();
+}
+
+async function refreshWallet() {
+  if (!trader) return;
+  const w = await api(`/wallet?trader=${trader}`);
+  $("wallet-table").innerHTML =
+    `<tr><th>SOL</th><td class="num">${(w.sol_lamports / 1e9).toFixed(4)}</td></tr>` +
+    `<tr><th>Test USDC</th><td class="num">${usd(w.test_usdc_micro)}</td></tr>` +
+    `<tr><th>Active accounts</th><td class="num">${w.active_accounts} of 5</td></tr>`;
+  const sel = $("challenge"); const keep = sel.value;
+  sel.innerHTML = w.accounts.length ? "" : `<option value="">no account yet</option>`;
+  for (const a of w.accounts.slice().reverse()) {
+    const o = document.createElement("option"); o.value = a.challenge_id;
+    o.textContent = `#${a.challenge_id} · ${usd(a.size_micro)} · phase ${a.phase}${a.status === 0 ? "" : " · ended"}`;
+    sel.appendChild(o);
+  }
+  if (keep !== "") sel.value = keep;
+}
+
+async function loadStatic() {
+  try {
+    const t = await api("/tiers");
+    $("tier").innerHTML = "";
+    for (const x of t.tiers) { const o = document.createElement("option"); o.value = x.tier; o.textContent = `${usd(x.size_micro)} account · ${usd(x.total_micro)} test USDC`; $("tier").appendChild(o); }
+  } catch (e) { say(e.message); }
+  await refreshMarkets(true);
+}
+
+async function refreshMarkets(rebuild) {
+  try {
+    const m = await api("/markets"); markets = m.markets;
+    $("price-tag").textContent = m.price_age_secs <= 5 ? "prices: Hyperliquid mid, live" : "prices: stale, orders are refused";
+    if (rebuild) {
+      $("market").innerHTML = "";
+      for (const x of markets) { const o = document.createElement("option"); o.value = x.id; o.textContent = x.symbol; $("market").appendChild(o); }
+    }
+    showMarket();
+  } catch (e) { $("price-tag").textContent = "prices: unavailable"; }
+}
+function currentMarket() { return markets.find((x) => String(x.id) === $("market").value); }
+function showMarket() {
+  const m = currentMarket(); if (!m) return;
+  $("market-info").textContent = m.mid_e12 ? `Mid ${px(m.mid_e12)} · leverage 1:${m.leverage ?? "?"} · step ${(m.qty_step / 1e6)}` : "No live price for this market on the feed: it cannot be traded here now.";
+}
+
+async function faucet() {
+  clearMsg();
+  const r = await api("/faucet", { trader });
+  say(`Test USDC sent. Transaction ${r.signature}`, true); await refreshWallet();
+}
+
+async function sendWalletTx(b64) {
+  const tx = solanaWeb3.Transaction.from(fromB64(b64));
+  const out = await provider.signAndSendTransaction(tx);
+  return out.signature || out;
+}
+
+async function buyAccount() {
+  clearMsg();
+  if (typeof solanaWeb3 === "undefined") return say("The transaction library did not load (/web3.js). Start the server with SETL8_LIVE_WEB3_JS set.");
+  const p = await api(`/tx/open-account?trader=${trader}&tier=${$("tier").value}`);
+  if (!confirm(`Buy a ${usd(p.size_micro)} account for ${usd(p.total_micro)} test USDC (price ${usd(p.price_micro)} + fee ${usd(p.fee_micro)})?\nAccount: ${p.account}\nDevnet test tokens only.`)) return;
+  const sig = await sendWalletTx(p.transaction_base64);
+  say(`Purchase sent: ${sig}. It appears in the account list once the cluster confirms it (a few seconds).`, true);
+  setTimeout(refreshWallet, 6000); setTimeout(refreshWallet, 15000);
+}
+
+async function openAccount() {
+  clearMsg();
+  const id = $("challenge").value; if (id === "") return say("This wallet has no account yet. Buy one first.");
+  account = { id: Number(id) };
+  await refreshAccount();
+  for (const b of ["buy", "sell", "close", "request-pass", "finalize"]) $(b).disabled = false;
+  if (timer) clearInterval(timer);
+  timer = setInterval(() => { refreshAccount().catch(() => {}); refreshMarkets(false); }, 2000);
+}
+
+async function refreshAccount() {
+  if (!account) return;
+  const a = await api(`/account?trader=${trader}&challenge_id=${account.id}`);
+  account.view = a;
+  const e = a.evaluator, c = a.chain; const pnl = e.balance_micro - e.size_micro;
+  const row = (k, v) => `<tr><th>${k}</th><td class="num">${v}</td></tr>`;
+  $("state-table").innerHTML =
+    row("Account", `<span class="mono">${a.account}</span>`) +
+    row("Status", e.status + (c.held ? " · held for review" : "")) +
+    row("Phase", `${e.phase} of 5`) +
+    row("Size", usd(e.size_micro)) +
+    row("Closed balance", `${usd(e.balance_micro)} <span class="${pnl >= 0 ? "good" : "bad"}">(${pnl >= 0 ? "+" : ""}${usd(pnl)})</span>`) +
+    row("Profit target", usd(e.size_micro * 1.08)) +
+    row("Static floor", usd(e.size_micro * (e.static_floor_moved ? 0.96 : 0.92))) +
+    row("Tight floor", e.tight_mode ? usd(e.tight_floor_micro) : "off") +
+    row("Quick-trade headroom", usd(e.quick_headroom_micro)) +
+    row("Opening locked until", e.lock_until ? new Date(e.lock_until * 1000).toLocaleString() : "not locked") +
+    row("Journal", `seq ${e.seq} · chain ${c.seq} ${c.in_sync ? '<span class="good">in sync</span>' : '<span class="bad">posting…</span>'}`) +
+    row("Pass", c.pass_pending === 0 ? "none requested" : c.pass_pending === 1 ? "requested, waiting for the evaluator" : c.pass_pending === 2 ? `confirmed ${new Date(c.pass_proposed_at * 1000).toLocaleString()}, waiting out the delay` : `code ${c.pass_pending}`) +
+    (a.error ? row("Problem", `<span class="bad">${a.error.replace(/[<>&]/g, "")}</span>`) : "");
+  $("positions").innerHTML = e.positions.length ? e.positions.map((p) =>
+    `<tr><td>${p.symbol} ${p.qty > 0 ? "long" : "short"}</td><td class="num">${Math.abs(p.qty) / 1e6}</td><td class="num">${px(p.avg_entry_e12)}</td><td class="num">${px(p.mid_e12)}</td><td class="num ${p.indicative_pnl_micro >= 0 ? "good" : "bad"}">${usd(p.indicative_pnl_micro)}</td></tr>`).join("")
+    : `<tr><td colspan="5" class="dim">No open position.</td></tr>`;
+  $("sigs").innerHTML = a.signatures.length ? a.signatures.map((s) => `<tr><td>${s.label.replace(/[<>&]/g, "")}</td><td class="mono"><a target="_blank" rel="noopener" href="${explorer(s.signature)}">${s.signature.slice(0, 16)}…</a></td></tr>`).join("")
+    : `<tr><td class="dim">None yet.</td></tr>`;
+  if (e.recent_refusals.length && account.lastRefusal !== e.recent_refusals[0].nonce) {
+    account.lastRefusal = e.recent_refusals[0].nonce;
+    say(`Order ${e.recent_refusals[0].nonce} was accepted but could not execute: ${e.recent_refusals[0].reason}`);
+  }
+}
+
+async function placeOrder(kind, side) {
+  clearMsg();
+  if (!account || !account.view) return say("Open an account first.");
+  const m = currentMarket(); if (!m) return say("Choose a market.");
+  let qty = 0;
+  if (kind === 0) {
+    const units = Math.round(Number($("qty").value) * 1e6);
+    if (!Number.isFinite(units) || units <= 0) return say("Enter a quantity above zero.");
+    qty = Math.floor(units / m.qty_step) * m.qty_step;
+    if (qty < m.qty_min) return say(`The smallest order for ${m.symbol} is ${m.qty_min / 1e6}.`);
+  }
+  await refreshAccount();
+  const nonce = account.view.next_nonce;
+  const order = orderBytes({ kind, market: m.id, side, qty });
+  const message = signingMessage(account.view.account_hex, nonce, order);
+  const signed = await provider.signMessage(message, "hex");
+  const sig = signed.signature || signed;
+  const r = await api("/order", { trader, challenge_id: account.id, nonce, order: toHex(order), sig: toHex(sig) });
+  say(`Order ${r.nonce} accepted. It executes at the next price and is then posted on chain.`, true);
+  await refreshAccount();
+}
+
+async function requestPass() {
+  clearMsg();
+  if (typeof solanaWeb3 === "undefined") return say("The transaction library did not load (/web3.js).");
+  const p = await api(`/tx/request-advance?trader=${trader}&challenge_id=${account.id}`);
+  const sig = await sendWalletTx(p.transaction_base64);
+  say(`request_advance sent: ${sig}. Asking the evaluator in a few seconds…`, true);
+  for (let i = 0; i < 8; i++) {
+    await new Promise((r) => setTimeout(r, 4000));
+    try { const d = await api("/pass", { trader, challenge_id: account.id }); say(`Evaluator decision: ${d.decision}${d.reason ? " (" + d.reason + ")" : ""}. ${d.note || ""}`, d.decision !== "rejected"); break; }
+    catch (e) { if (i === 7) say(e.message); }
+  }
+  await refreshAccount(); await refreshWallet();
+}
+
+async function finalize() {
+  clearMsg();
+  const d = await api("/finalize", { trader, challenge_id: account.id });
+  say(`Finalized: ${d.signature}. Now in phase ${d.phase}. ${d.note}`, true); await refreshAccount();
+}
+async function settle() {
+  clearMsg();
+  const d = await api("/settle", {});
+  say(d.claims ? `Payout cycle done for ${d.claims} claim(s), ${usd(d.owed_micro)} owed. ${d.still_open} still open.` : d.note, true); await refreshWallet();
+}
+
+const guard = (fn) => () => fn().catch((e) => say(e && e.message ? e.message : String(e)));
+$("connect").onclick = guard(connect);
+$("faucet").onclick = guard(faucet);
+$("buy-account").onclick = guard(buyAccount);
+$("load").onclick = guard(openAccount);
+$("market").onchange = showMarket;
+$("buy").onclick = guard(() => placeOrder(0, 0));
+$("sell").onclick = guard(() => placeOrder(0, 1));
+$("close").onclick = guard(() => placeOrder(3, 0));
+$("request-pass").onclick = guard(requestPass);
+$("finalize").onclick = guard(finalize);
+$("settle").onclick = guard(settle);
+loadStatic();
+</script>
+</body>
+</html>

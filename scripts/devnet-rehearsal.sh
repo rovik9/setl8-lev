@@ -17,6 +17,8 @@
 #   demo    read-only: the A1 story with its public signatures and Solana Explorer links (add --markdown for handover/devnet-demo.md)
 #   manifest  write handover/devnet-deployment.json and .md (public data only) for the backend and frontend teams
 #   status  print the state (public data only)
+#   serve   the live evaluator host: a local page (http://127.0.0.1:8797/) where a purchased account trades with a real wallet;
+#           orders are evaluated on real mid prices and journalled on chain, then pass, finalize and payout (see src/serve.rs)
 #   all     keys, build, fund, deploy, run
 #
 # Safety: refuses any cluster but `devnet`, any RPC URL that does not contain "devnet" or does contain "mainnet", and any node whose
@@ -92,6 +94,11 @@ genesis_ok() {
     [ "$g" = "$DEVNET_GENESIS" ] || die "refusing: the node's genesis hash is $g, not devnet's"
   fi
   echo "$g"
+}
+
+live_env() { # settings of the `serve` command (the live evaluator host); every one can be overridden from the environment
+  export SETL8_LIVE_BIND="${SETL8_LIVE_BIND:-127.0.0.1:8797}"
+  export SETL8_LIVE_WEB3_JS="${SETL8_LIVE_WEB3_JS:-$HOME/Documents/setl8-front/node_modules/@solana/web3.js/lib/index.iife.min.js}"
 }
 
 tool() { # forwards the common arguments to the driver
@@ -209,6 +216,7 @@ if [ "$mode" = "devnet" ]; then
     deploy) cmd_deploy ;;
     run) need_keys; tool run "$@" ;;
     status) need_keys; tool status ;;
+    serve) need_keys; live_env; tool serve ;;
     all) cmd_keys; cmd_build; tool fund; cmd_deploy; tool run "$@" ;;
     *) die "unknown command '$CMD'" ;;
   esac
@@ -262,6 +270,7 @@ st_stop() { if [ -f "$PIDFILE" ]; then kill "$(cat "$PIDFILE")" 2>/dev/null || t
 case "$SUB" in
   start) st_start ;;
   run) need_keys; tool run "$@" ;;
+  serve) need_keys; live_env; tool serve ;;
   stop) st_stop ;;
   all) trap st_stop EXIT; st_start; tool run "$@" ;;
   measure)
