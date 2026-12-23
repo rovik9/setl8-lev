@@ -58,6 +58,9 @@ const HEARTBEAT_SECS: i64 = 300;
 const RETRY_SECS: i64 = 10;
 /// The core vault's `HeartbeatTooEarly` (its error enum, variant 27): `begin_heartbeat` inside the minimum gap between payout cycles.
 const VAULT_HEARTBEAT_TOO_EARLY: u32 = 6027;
+/// The core vault's `HEARTBEAT_MIN_GAP_SECS` (`constants/limits.rs`, fixed in the program): the minimum time between the starts of two
+/// payout cycles. Used to refuse an early `Settle` before anything is sent.
+const VAULT_HEARTBEAT_MIN_GAP_SECS: i64 = 432_000;
 /// Largest request body the server reads.
 const MAX_BODY: usize = 65_536;
 
@@ -975,6 +978,15 @@ impl Server {
             self.claims.clear();
             self.save_claims();
             return Ok(json!({"paid": 0, "note": "no open claim was queued through this server"}));
+        }
+        // inside the vault's gap between two cycle starts nothing is sent at all (no token account, no top-up, no reconcile)
+        let vs_pre = r.vault_view().map_err(chain_err)?;
+        if !vs_pre.cycle_active && vs_pre.cycle_started_at != 0 {
+            let earliest = vs_pre.cycle_started_at.saturating_add(VAULT_HEARTBEAT_MIN_GAP_SECS);
+            let now = r.c.now().map_err(|e| chain_err(e.to_string()))?;
+            if now < earliest {
+                return Err((409, format!("the vault's payout cycle cannot start yet: the minimum gap since its last cycle (5 days on chain) has not elapsed (the next cycle may start at unix second {earliest}, cluster time now {now}). No transaction was sent; the {} queued claim(s) stay recorded and are paid by the next cycle.", open.len())));
+            }
         }
         let send = |r: &mut Rehearsal, label: &str, ixs: &[anchor_lang::solana_program::instruction::Instruction]| r.send(label, ixs, "keeper", &[], false).map(|s| s.info.signature).map_err(|e| (if e.code.is_some() { 409 } else { 502 }, e.text));
         let mut sigs: Vec<Value> = Vec::new();

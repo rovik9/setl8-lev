@@ -408,7 +408,7 @@ async function main() {
   claims = claimsFile();
   const usdcA2 = (await A.wallet()).test_usdc_micro;
   const s2 = await api("/settle", {});
-  check(s2.status === 409 && /minimum gap/.test(s2.json?.error ?? "") && /HeartbeatTooEarly/.test(s2.json?.error ?? ""), `POST /settle again: HTTP ${s2.status} ${String(s2.json?.error).slice(0, 400)}`);
+  check(s2.status === 409 && /minimum gap/.test(s2.json?.error ?? "") && /No transaction was sent/.test(s2.json?.error ?? ""), `POST /settle again: HTTP ${s2.status} ${String(s2.json?.error).slice(0, 400)}`);
   const s3 = await api("/settle", {});
   const after = claimsFile();
   check(s3.status === s2.status && after.length === 1 && after[0][0] === fin.claim && (await A.wallet()).test_usdc_micro === usdcA2, `a third POST /settle gives the same answer (HTTP ${s3.status}); the claim ${after[0]?.[0]} stays in claims.json; A's test USDC unchanged`);

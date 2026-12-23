@@ -30,8 +30,8 @@ What `journey2.mjs` proves (four traders, the localnet-only test hooks):
 | Limit, stop, cancel, set-SL/TP through `POST /order` | A limit fills when the price crosses, an SL closes the position with no order sent, a stop fills when the price rises through it, a cancel removes a resting order. |
 | Heartbeat batch | With `SETL8_LIVE_HEARTBEAT_SECS=10`: the chain seq grows with a position open and no order sent, twice. |
 | Two traders interleaved | Both in sync; one breaches the static floor and fails, the other stays active and closes. |
-| Second `/settle` inside the vault's 5-day gap | HTTP 409 with a plain message (vault error 6027 `HeartbeatTooEarly`); the claim stays in `claims.json`; nothing paid; the same answer again. |
-| Restart with a long log | A position held 602 s: 560 log lines, 33,522 bytes; the first `GET /account` after the restart took 46 ms. |
+| Second `/settle` inside the vault's 5-day gap | HTTP 409 with a plain message naming the earliest start; the host checks the vault's gap first and sends no transaction; the claim stays in `claims.json`; nothing paid; the same answer again. |
+| Restart with a long log | A position held 602 s: 558 log lines, 33,402 bytes; the first `GET /account` after the restart took 54 ms. |
 
 Test hooks (refused unless the cluster is the local validator): `SETL8_LIVE_CRASH_AFTER=decision|confirm_pass|reject_pass|finalize_pass`
 exits the process at that point with code 86; `SETL8_LIVE_HEARTBEAT_SECS` shortens the 300 s heartbeat.
@@ -88,7 +88,7 @@ What was assumed when the code was written, and what turned out:
 | The crash-gap reconcile | Correct as written: every crash point recovers (table above). No change was needed. |
 | GMX `/tokens` and `/prices/tickers` shapes, the decimals formula, the symbols | Correct. Changed: the join is now by token address; a symbol listed twice is refused. |
 | Hyperliquid universe names, `oraclePx` | Names correct (`xyz:` prefix). Changed: no fallback to `midPx`; a delisted market has no price. |
-| A second payout cycle inside the gap gives a clear error | It gave the raw program error text. Changed: a plain message naming the 5-day gap; nothing else is sent. |
+| A second payout cycle inside the gap gives a clear error | It gave the raw program error text, after having already sent `reconcile_product`. Changed: the vault's gap (`HEARTBEAT_MIN_GAP_SECS`, 432,000 s) is checked first and nothing is sent; 6027 `HeartbeatTooEarly` still maps to the same plain message if the clock estimate is off. |
 | A batch may need more than 200,000 CU | Not seen: `post_journal` at most 82,551 CU, `report_fail` 131,861 CU in the first run. |
 
 How to run it:
@@ -156,8 +156,8 @@ stored account with the evaluator after every post). The programs are untouched.
    devnet build checks its shape only.
 2. The server has no login and signs with the evaluator and keeper keys. It refuses to bind anything but loopback. Devnet only.
 3. An account whose journal already has entries this server did not write (seq > 0 with no local log) cannot be adopted.
-4. The input log grows by about one line a second while a position is open (560 lines in 10 minutes). No rotation yet. Loading replays
-   the whole log: 46 ms for those 10 minutes; a position held for days was not measured.
+4. The input log grows by about one line a second while a position is open (558 lines in 10 minutes). No rotation yet. Loading replays
+   the whole log: 54 ms for those 10 minutes; a position held for days was not measured.
 5. One process, one thread: a slow RPC or price call blocks every account for that time. Tested with four accounts, not with many.
 6. Only market and close orders are on the page. Limit, stop, cancel and set-SL/TP work through `POST /order` (tested) but have no buttons.
 7. The vault allows one payout cycle per 5 days on chain. A second `Settle` inside the gap answers with a plain message and the claim
