@@ -174,7 +174,7 @@ async function loadStatic() {
 async function refreshMarkets(rebuild) {
   try {
     const m = await api("/markets"); markets = m.markets;
-    $("price-tag").textContent = m.price_age_secs <= 5 ? "prices: Hyperliquid mid, live" : "prices: stale, orders are refused";
+    $("price-tag").textContent = m.price_age_secs <= 5 ? "prices: live (GMX / Hyperliquid xyz)" : "prices: stale, orders are refused";
     if (rebuild) {
       $("market").innerHTML = "";
       for (const x of markets) { const o = document.createElement("option"); o.value = x.id; o.textContent = x.symbol; $("market").appendChild(o); }

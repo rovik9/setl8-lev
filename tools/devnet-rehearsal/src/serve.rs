@@ -1,7 +1,7 @@
 //! `serve`: the live evaluator host. One process that makes a purchased account tradeable end to end on a real cluster:
 //!
 //!   browser wallet signs an order (the 93-byte `SL8LEV|account|nonce|order` message)  ->  POST /order
-//!   -> the reference evaluator (`crates/evaluator`) executes it against a real mid price (Hyperliquid public feed)
+//!   -> the reference evaluator (`crates/evaluator`) executes it against a real public price (GMX tickers or the Hyperliquid xyz oracle, per market)
 //!   -> the drained journal batches are posted with `post_journal` / `report_fail` by the evaluator key
 //!   -> the trader sends `request_advance` from the wallet, the evaluator answers with `confirm_pass` / `reject_pass`
 //!   -> after the pass delay anyone may `finalize_pass` (the keeper pays), which queues the vault claim
@@ -11,8 +11,8 @@
 //! keys directory, used only to sign. Nothing here prints a key, a key path or the RPC URL.
 //!
 //! What is real and what is not: the transactions, the journal, the rule engine and the vault payout are the real programs. The price
-//! is a real public mid price, but the on-chain `PriceProof` is NOT a signed oracle update (the deployed build checks its shape only),
-//! and the price feed is a single venue. Good enough for a devnet product run, not for mainnet.
+//! is a real public price from each market's launch source, but the on-chain `PriceProof` is NOT a signed oracle update (the deployed
+//! build checks its shape only). Good enough for a devnet product run, not for mainnet.
 //!
 //! Recovery: every input of an account's evaluator (samples, clock ticks, accepted orders, drains, pass decisions) is appended to
 //! `<work>/live/<account>.jsonl`. On start the log is replayed; `Net::post` skips a batch the chain already holds and refuses to
@@ -40,8 +40,14 @@ use crate::vaultview;
 
 /// Default bind address (loopback only).
 const DEFAULT_BIND: &str = "127.0.0.1:8797";
-/// Default price source: Hyperliquid's public info endpoint (`{"type":"allMids"}`), keyed by the launch symbols.
-const DEFAULT_PRICE_URL: &str = "https://api.hyperliquid.xyz/info";
+/// Price sources, one per market as the launch config says (decisions 55 and 56): GMX tickers for the markets of source 2,
+/// the Hyperliquid `xyz` dex oracle price for the markets of source 4.
+const DEFAULT_GMX_URL: &str = "https://arbitrum-api.gmxinfra.io";
+const DEFAULT_HL_URL: &str = "https://api.hyperliquid.xyz/info";
+const SOURCE_GMX_TICKERS: u8 = 2;
+const SOURCE_HL_XYZ: u8 = 4;
+/// Prices are fetched for this long after a page or an order last asked for them.
+const DEMAND_SECS: i64 = 15;
 /// A fetched price older than this is not fed to an evaluator.
 const PRICE_FRESH_SECS: i64 = 3;
 /// A market stays sampled this long after an order named it.
@@ -75,6 +81,14 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
         }
     };
     s.as_bytes().chunks(2).map(|p| Some(digit(p[0])? << 4 | digit(p[1])?)).collect()
+}
+
+/// The mid of a GMX ticker in 1e-12 USD: the mean of `min` and `max`, which are USD scaled by `10^(30 - token_decimals)`.
+pub fn gmx_mid_e12(min: u128, max: u128, token_decimals: u32) -> Option<u64> {
+    let mid = min.checked_add(max)? / 2;
+    // usd = mid / 10^(30 - d)  =>  e12 = mid / 10^(18 - d)
+    let v = if token_decimals <= 18 { mid / 10u128.checked_pow(18 - token_decimals)? } else { mid.checked_mul(10u128.checked_pow(token_decimals - 18)?)? };
+    u64::try_from(v).ok().filter(|x| *x > 0)
 }
 
 /// A decimal price string (`"104123.5"`) as 1e-12 USD. No floats. `None` for anything that is not a positive decimal.
@@ -121,6 +135,9 @@ struct Host {
     retry_at: i64,
     max_nonce: u32,
     error: Option<String>,
+    /// The evaluator's answer to a requested pass that is not yet known to be both on chain and in the log. Set by a `pass` entry,
+    /// cleared by the entry that completes it (`phase`, `confirmed`, `resolved`, `ended`). After a crash it is what `reconcile` finishes.
+    decision: Option<PassDecision>,
     /// Signatures of this account's transactions sent by this process (newest last).
     sigs: Vec<(String, String)>,
 }
@@ -157,14 +174,23 @@ impl Host {
             }
             "pass" => {
                 let view = e.get("view").and_then(view_from).ok_or("log entry pass: bad view")?;
-                let _ = self.ev.request_pass(int("now")?, &view, ReplayCheck::Skipped);
+                self.decision = Some(self.ev.request_pass(int("now")?, &view, ReplayCheck::Skipped));
             }
             "phase" => {
                 let view = e.get("view").and_then(view_from).ok_or("log entry phase: bad view")?;
                 self.ev.phase_started(view.phase, &view).map_err(|e| format!("phase_started: {e}"))?;
+                self.decision = None;
             }
-            "resolved" => self.ev.pass_resolved().map_err(|e| format!("pass_resolved: {e}"))?,
-            "ended" => self.ev.end_externally().map_err(|e| format!("end_externally: {e}"))?,
+            "resolved" => {
+                self.ev.pass_resolved().map_err(|e| format!("pass_resolved: {e}"))?;
+                self.decision = None;
+            }
+            "ended" => {
+                self.ev.end_externally().map_err(|e| format!("end_externally: {e}"))?;
+                self.decision = None;
+            }
+            // a confirmed pass of phases 2 to 5 is on chain and waits out its delay: nothing changes in the evaluator
+            "confirmed" => self.decision = None,
             "open" => {}
             other => return Err(format!("unknown log entry {other}")),
         }
@@ -184,9 +210,17 @@ struct Server {
     hosts: BTreeMap<String, Host>,
     dir: PathBuf,
     agent: ureq::Agent,
-    price_url: String,
-    mids: BTreeMap<u16, u64>,
-    mids_at: i64,
+    /// `SETL8_LIVE_PRICE_URL`: ONE endpoint answering a POST with `{"SYMBOL": "price"}` for every market (the selftest's price stub).
+    /// When it is set the real sources are not used.
+    price_stub: Option<String>,
+    gmx_url: String,
+    hl_url: String,
+    /// GMX token decimals by symbol (fetched once).
+    gmx_decimals: BTreeMap<String, u32>,
+    /// market -> (mid in 1e-12 USD, the second it was fetched).
+    mids: BTreeMap<u16, (u64, i64)>,
+    price_tried_at: i64,
+    demand_until: i64,
     mock_proofs: bool,
     web3_js: Option<PathBuf>,
     /// Payout claims queued through this process: `[claim address, trader]`.
@@ -222,29 +256,95 @@ impl Server {
         let _ = std::fs::write(self.claims_path(), Value::Array(v).to_string());
     }
 
+    /// The second of the newest price held (0 when none).
+    fn newest_price(&self) -> i64 {
+        self.mids.values().map(|x| x.1).max().unwrap_or(0)
+    }
+
+    /// The price sources the loaded accounts need right now (their positions, pending orders and watched markets), or every source
+    /// while a page or an order has asked for prices in the last `DEMAND_SECS`.
+    fn wanted_sources(&self, r: &Rehearsal, now: i64) -> BTreeSet<u8> {
+        let source_of = |m: u16| r.launch.markets.iter().find(|x| x.args.market_id == m).map(|x| x.source);
+        if now <= self.demand_until {
+            return r.launch.markets.iter().map(|x| x.source).collect();
+        }
+        let mut out = BTreeSet::new();
+        for h in self.hosts.values() {
+            let markets = h.ev.positions().keys().copied().chain(h.ev.pending().iter().map(|p| p.intent.market)).chain(h.watch.keys().copied());
+            out.extend(markets.filter_map(source_of));
+        }
+        out
+    }
+
     fn refresh_mids(&mut self, r: &Rehearsal, now: i64) {
-        if now - self.mids_at < 1 {
+        if now - self.price_tried_at < 1 {
             return;
         }
-        let Ok(resp) = self.agent.post(&self.price_url).send_json(json!({"type": "allMids"})) else { return };
-        let Ok(v) = resp.into_json::<Value>() else { return };
-        let mut any = false;
-        for m in &r.launch.markets {
-            if let Some(p) = v.get(&m.symbol).and_then(Value::as_str).and_then(parse_e12) {
-                self.mids.insert(m.args.market_id, p);
-                any = true;
+        let wanted = self.wanted_sources(r, now);
+        if wanted.is_empty() {
+            return;
+        }
+        self.price_tried_at = now;
+        if let Some(url) = self.price_stub.clone() {
+            let Ok(resp) = self.agent.post(&url).send_json(json!({"type": "allMids"})) else { return };
+            let Ok(v) = resp.into_json::<Value>() else { return };
+            for m in &r.launch.markets {
+                if let Some(p) = v.get(&m.symbol).and_then(Value::as_str).and_then(parse_e12) {
+                    self.mids.insert(m.args.market_id, (p, now));
+                }
+            }
+            return;
+        }
+        if wanted.contains(&SOURCE_GMX_TICKERS) {
+            self.refresh_gmx(r, now);
+        }
+        if wanted.contains(&SOURCE_HL_XYZ) {
+            self.refresh_hl_xyz(r, now);
+        }
+    }
+
+    /// GMX tickers: `minPrice` / `maxPrice` are integers scaled by `10^(30 - token decimals)`; the mid is their mean.
+    fn refresh_gmx(&mut self, r: &Rehearsal, now: i64) {
+        if self.gmx_decimals.is_empty() {
+            let Ok(resp) = self.agent.get(&format!("{}/tokens", self.gmx_url)).call() else { return };
+            let Ok(v) = resp.into_json::<Value>() else { return };
+            let list = v.get("tokens").and_then(Value::as_array).or_else(|| v.as_array()).cloned().unwrap_or_default();
+            for t in list {
+                if let (Some(sym), Some(dec)) = (t.get("symbol").and_then(Value::as_str), t.get("decimals").and_then(Value::as_u64).and_then(|d| u32::try_from(d).ok())) {
+                    self.gmx_decimals.entry(sym.to_string()).or_insert(dec);
+                }
             }
         }
-        if any {
-            self.mids_at = now;
+        let Ok(resp) = self.agent.get(&format!("{}/prices/tickers", self.gmx_url)).call() else { return };
+        let Ok(v) = resp.into_json::<Value>() else { return };
+        let rows = v.as_array().cloned().unwrap_or_default();
+        for m in r.launch.markets.iter().filter(|m| m.source == SOURCE_GMX_TICKERS) {
+            let Some(dec) = self.gmx_decimals.get(&m.symbol).copied() else { continue };
+            let Some(row) = rows.iter().find(|e| e.get("tokenSymbol").and_then(Value::as_str) == Some(m.symbol.as_str())) else { continue };
+            let side = |k: &str| row.get(k).and_then(Value::as_str).and_then(|x| x.parse::<u128>().ok());
+            if let Some(p) = side("minPrice").zip(side("maxPrice")).and_then(|(lo, hi)| gmx_mid_e12(lo, hi, dec)) {
+                self.mids.insert(m.args.market_id, (p, now));
+            }
+        }
+    }
+
+    /// Hyperliquid `xyz` dex: `metaAndAssetCtxs` answers `[ {universe: [{name}]}, [ {oraclePx, midPx, ..} ] ]`, the two lists in step.
+    fn refresh_hl_xyz(&mut self, r: &Rehearsal, now: i64) {
+        let Ok(resp) = self.agent.post(&self.hl_url).send_json(json!({"type": "metaAndAssetCtxs", "dex": "xyz"})) else { return };
+        let Ok(v) = resp.into_json::<Value>() else { return };
+        let names = v.pointer("/0/universe").and_then(Value::as_array).cloned().unwrap_or_default();
+        let ctxs = v.get(1).and_then(Value::as_array).cloned().unwrap_or_default();
+        for m in r.launch.markets.iter().filter(|m| m.source == SOURCE_HL_XYZ) {
+            let Some(i) = names.iter().position(|n| n.get("name").and_then(Value::as_str) == Some(m.symbol.as_str())) else { continue };
+            let px = ctxs.get(i).and_then(|c| c.get("oraclePx").and_then(Value::as_str).or_else(|| c.get("midPx").and_then(Value::as_str))).and_then(parse_e12);
+            if let Some(p) = px {
+                self.mids.insert(m.args.market_id, (p, now));
+            }
         }
     }
 
     fn fresh_mid(&self, m: u16, now: i64) -> Option<u64> {
-        if now - self.mids_at > PRICE_FRESH_SECS {
-            return None;
-        }
-        self.mids.get(&m).copied()
+        self.mids.get(&m).filter(|x| now - x.1 <= PRICE_FRESH_SECS).map(|x| x.0)
     }
 
     /// Loads (or creates) the evaluator of an account and replays its log.
@@ -285,7 +385,7 @@ impl Server {
         rules.ruleset_version = on.ruleset_version;
         let ev = Evaluator::new(rules, params, Box::new(Ed25519Check)).map_err(|e| format!("evaluator config: {e:?}"))?;
         let a = AcctRef { name: format!("live-{}", &key[..key.len().min(8)]), trader, challenge_id };
-        let mut h = Host { a, address, ev, log, unposted: Vec::new(), watch: BTreeMap::new(), last_post: wall_now(), retry_at: 0, max_nonce: 0, error: None, sigs: Vec::new() };
+        let mut h = Host { a, address, ev, log, unposted: Vec::new(), watch: BTreeMap::new(), last_post: wall_now(), retry_at: 0, max_nonce: 0, error: None, decision: None, sigs: Vec::new() };
         if lines.is_empty() {
             h.append(&header)?;
         }
@@ -293,7 +393,12 @@ impl Server {
             h.apply(e)?;
         }
         // what the replay drained is either on chain already (skipped by `post`) or still owed to it
-        self.flush(r, &mut h);
+        if self.flush(r, &mut h) {
+            // a pass decision or a finalize the last run did not finish writing down
+            if let Err(e) = self.reconcile(r, &mut h) {
+                h.error = Some(e);
+            }
+        }
         self.hosts.insert(key.clone(), h);
         Ok(key)
     }
@@ -401,6 +506,7 @@ impl Server {
                     "id": id,
                     "symbol": m.symbol,
                     "class": m.args.class,
+                    "source": m.source,
                     "qty_step": cfg.map(|c| c.qty_step),
                     "qty_min": cfg.map(|c| c.qty_min),
                     "leverage": cfg.and_then(|c| rules.leverage(c.class)),
@@ -408,7 +514,7 @@ impl Server {
                 })
             })
             .collect();
-        json!({"markets": list, "price_age_secs": now - self.mids_at, "price_source": "Hyperliquid public mid prices (single venue, not a signed oracle update)"})
+        json!({"markets": list, "price_age_secs": now - self.newest_price(), "price_source": "GMX tickers (crypto, metals, oil, SPY, QQQ) and the Hyperliquid xyz oracle price (JP225, KR200, stocks): public prices, not signed oracle updates"})
     }
 
     fn account_json(&self, r: &Rehearsal, h: &Host, now: i64) -> Result<Value, String> {
@@ -504,6 +610,7 @@ impl Server {
         let Some(nonce) = body.get("nonce").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()) else { return bad("nonce: a number is required") };
         let Some(intent) = OrderIntent::from_bytes(&order) else { return bad("the order bytes do not decode") };
         let now = wall_now();
+        self.demand_until = now + DEMAND_SECS;
         self.refresh_mids(r, now);
         let mid = self.fresh_mid(intent.market, now);
         self.with_host(r, trader, id, |_, _, h| {
@@ -634,6 +741,86 @@ impl Server {
         Ok(json!({"transaction_base64": base64::engine::general_purpose::STANDARD.encode(bytes), "instruction": "request_advance", "fee_payer": trader.to_string()}))
     }
 
+    /// Brings the evaluator and its log in line with the chain after a pass step that may have been cut short (the process died
+    /// between a transaction landing and its log line), and finishes a pass decision that was taken but not sent. Idempotent: it
+    /// decides from what the chain holds now. `Ok(Some(..))` describes a pass decision it completed.
+    fn reconcile(&mut self, r: &mut Rehearsal, h: &mut Host) -> Result<Option<Value>, String> {
+        let (trader, id) = (h.a.trader, h.a.challenge_id);
+        let on = r.trading_account(&trader, id)?;
+        if let Some(dec) = h.decision {
+            let now = wall_now().max(h.ev.clock());
+            let before = r.st.sigs.len();
+            let out = match dec {
+                PassDecision::Confirm => {
+                    if on.pass_pending == PASS_REQUESTED {
+                        r.confirm_pass(&h.a, now + 1)?;
+                    }
+                    let after = r.trading_account(&trader, id)?;
+                    let ev_phase = h.ev.phase();
+                    if after.status != 0 {
+                        h.record(json!({"k": "ended"}))?;
+                        json!({"decision": "ended", "note": "the account ended on chain while the pass was open"})
+                    } else if after.pass_pending == PASS_CONFIRMED {
+                        h.record(json!({"k": "confirmed"}))?;
+                        json!({"decision": "confirmed", "note": "the pass waits out the pass delay; then press Finalize"})
+                    } else if after.pass_pending == 0 && after.phase > ev_phase {
+                        // phase 1: the confirmation starts phase 2 at once (later phases get here only when a finalize already landed)
+                        let fresh = ChainView { seq: after.seq, journal_hash: after.journal_hash, b: after.b, flat: true, phase: after.phase };
+                        h.record(json!({"k": "phase", "view": view_json(&fresh)}))?;
+                        self.note_claims(r, &trader, id, after.next_request_id);
+                        let note = if ev_phase == 1 { "phase 1 pays nothing; phase 2 has started" } else { "the next phase has started" };
+                        json!({"decision": "confirmed", "phase": after.phase, "note": note})
+                    } else if after.pass_pending == 0 {
+                        // the trader withdrew the request (`cancel_pass`) before the answer landed
+                        h.record(json!({"k": "resolved"}))?;
+                        json!({"decision": "withdrawn", "note": "the pass request is no longer on chain; trading is open again"})
+                    } else {
+                        return Err(format!("confirm_pass was sent but the account still shows pass state {}", after.pass_pending));
+                    }
+                }
+                PassDecision::Reject(why) => {
+                    if on.pass_pending == PASS_REQUESTED {
+                        r.reject_pass(&h.a, now + 1, why as u8)?;
+                    }
+                    h.record(json!({"k": "resolved"}))?;
+                    json!({"decision": "rejected", "reason": crate::live::reject_name(why)})
+                }
+            };
+            if let Some(s) = r.st.sigs.get(before) {
+                h.sigs.push((s.label.clone(), s.sig.clone()));
+            }
+            return Ok(Some(out));
+        }
+        // no decision is open, but the evaluator still waits on a confirmed pass: did `finalize_pass` (or an ending) land without its log line?
+        if h.ev.is_frozen() && !h.ev.is_ended() {
+            if on.status != 0 {
+                h.record(json!({"k": "ended"}))?;
+            } else if on.pass_pending == 0 && on.phase > h.ev.phase() {
+                let fresh = ChainView { seq: on.seq, journal_hash: on.journal_hash, b: on.b, flat: true, phase: on.phase };
+                h.record(json!({"k": "phase", "view": view_json(&fresh)}))?;
+                self.note_claims(r, &trader, id, on.next_request_id);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Remembers the payout claims of an account that exist on chain (the newest two request ids), so `Settle` pays them even when
+    /// the finalize that queued them was not written down.
+    fn note_claims(&mut self, r: &Rehearsal, trader: &Pubkey, id: u64, next_request_id: u64) {
+        let vts = r.ids.vault_trader_state(trader, id);
+        let mut changed = false;
+        for request in next_request_id.saturating_sub(2)..=next_request_id {
+            let claim = r.ids.claim(&vts, request);
+            if !self.claims.iter().any(|c| c.0 == claim) && r.exists(&claim) {
+                self.claims.push((claim, *trader));
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_claims();
+        }
+    }
+
     /// After the trader's `request_advance` landed: the evaluator decides, then `confirm_pass` or `reject_pass`.
     fn pass(&mut self, r: &mut Rehearsal, body: &Value) -> Reply {
         let (trader, id) = Self::target(&BTreeMap::new(), body)?;
@@ -641,49 +828,35 @@ impl Server {
             if !srv.flush(r, h) || h.ev.queued_events() > 0 {
                 return Err((503, "the journal is not fully posted yet; try again in a few seconds".into()));
             }
-            let on = r.trading_account(&trader, id).map_err(chain_err)?;
-            match on.pass_pending {
-                PASS_REQUESTED => {}
-                PASS_CONFIRMED => return Ok(json!({"decision": "already confirmed", "pass_proposed_at": on.pass_proposed_at})),
-                _ => return Err((409, "no pass is requested on chain: send request_advance from the wallet first".into())),
-            }
-            let view = r.view(&h.a).map_err(chain_err)?;
-            let now = wall_now().max(h.ev.clock());
-            h.append(&json!({"k": "pass", "now": now, "view": view_json(&view)})).map_err(|e| (500, e))?;
-            let dec = h.ev.request_pass(now, &view, ReplayCheck::Skipped);
-            let before = r.st.sigs.len();
-            let out = match dec {
-                PassDecision::Confirm => {
-                    r.confirm_pass(&h.a, now + 1).map_err(chain_err)?;
-                    if h.ev.phase() == 1 {
-                        // a phase-1 confirmation starts phase 2 at once
-                        let fresh = ChainView { b: h.ev.account().size_micro, flat: true, phase: 2, ..view };
-                        h.record(json!({"k": "phase", "view": view_json(&fresh)})).map_err(|e| (500, e))?;
-                        json!({"decision": "confirmed", "phase": 2, "note": "phase 1 pays nothing; phase 2 has started"})
-                    } else {
-                        json!({"decision": "confirmed", "note": "the pass waits out the pass delay; then press Finalize"})
-                    }
+            if h.decision.is_none() {
+                let on = r.trading_account(&trader, id).map_err(chain_err)?;
+                match on.pass_pending {
+                    PASS_REQUESTED => {}
+                    PASS_CONFIRMED => return Ok(json!({"decision": "already confirmed", "pass_proposed_at": on.pass_proposed_at})),
+                    _ => return Err((409, "no pass is requested on chain: send request_advance from the wallet first".into())),
                 }
-                PassDecision::Reject(why) => {
-                    r.reject_pass(&h.a, now + 1, why as u8).map_err(chain_err)?;
-                    h.record(json!({"k": "resolved"})).map_err(|e| (500, e))?;
-                    json!({"decision": "rejected", "reason": crate::live::reject_name(why)})
-                }
-            };
-            if let Some(s) = r.st.sigs.get(before) {
-                h.sigs.push((s.label.clone(), s.sig.clone()));
+                let view = r.view(&h.a).map_err(chain_err)?;
+                let now = wall_now().max(h.ev.clock());
+                // the decision is in the log before anything is sent: a crash from here on is finished by `reconcile`
+                h.append(&json!({"k": "pass", "now": now, "view": view_json(&view)})).map_err(|e| (500, e))?;
+                h.decision = Some(h.ev.request_pass(now, &view, ReplayCheck::Skipped));
             }
-            Ok(out)
+            match srv.reconcile(r, h).map_err(chain_err)? {
+                Some(out) => Ok(out),
+                None => Err((500, "the pass decision was not completed".into())),
+            }
         })
     }
 
     /// `finalize_pass` once the delay has elapsed (permissionless; the keeper pays). Queues the vault claim and starts the next phase.
     fn finalize(&mut self, r: &mut Rehearsal, body: &Value) -> Reply {
         let (trader, id) = Self::target(&BTreeMap::new(), body)?;
-        let claim = self.with_host(r, trader, id, |_, r, h| {
+        let claim = self.with_host(r, trader, id, |srv, r, h| {
+            // first finish whatever an earlier run left half done (it may turn out the finalize already landed)
+            srv.reconcile(r, h).map_err(chain_err)?;
             let on = r.trading_account(&trader, id).map_err(chain_err)?;
             if on.pass_pending != PASS_CONFIRMED {
-                return Err((409, "there is no confirmed pass waiting on this account".into()));
+                return Err((409, "there is no confirmed pass waiting on this account (if a finalize had already landed, the account is now up to date: reload it)".into()));
             }
             let evaluator = r.keys.pubkey("evaluator");
             // the vault's activity clock is refreshed first (a throttled or refused touch is not an error here)
@@ -776,8 +949,9 @@ impl Server {
                     None => (404, "text/plain", b"web3.js is not configured (SETL8_LIVE_WEB3_JS)".to_vec()),
                 };
             }
-            ("GET", "/health") => Ok(json!({"ok": true, "cluster": r.st.cluster, "genesis": r.st.genesis, "lev_program": r.ids.lev.to_string(), "vault_program": r.ids.vault.to_string(), "evaluator": r.keys.pubkey("evaluator").to_string(), "accounts_loaded": self.hosts.len(), "price_age_secs": now - self.mids_at})),
+            ("GET", "/health") => Ok(json!({"ok": true, "cluster": r.st.cluster, "genesis": r.st.genesis, "lev_program": r.ids.lev.to_string(), "vault_program": r.ids.vault.to_string(), "evaluator": r.keys.pubkey("evaluator").to_string(), "accounts_loaded": self.hosts.len(), "price_age_secs": now - self.newest_price()})),
             ("GET", "/markets") => {
+                self.demand_until = now + DEMAND_SECS;
                 self.refresh_mids(r, now);
                 Ok(self.markets_json(r, now))
             }
@@ -907,9 +1081,13 @@ pub fn serve_command(r: &mut Rehearsal) -> Result<i32, String> {
         hosts: BTreeMap::new(),
         dir,
         agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).build(),
-        price_url: std::env::var("SETL8_LIVE_PRICE_URL").unwrap_or_else(|_| DEFAULT_PRICE_URL.to_string()),
+        price_stub: std::env::var("SETL8_LIVE_PRICE_URL").ok().filter(|u| !u.is_empty()),
+        gmx_url: std::env::var("SETL8_LIVE_GMX_URL").unwrap_or_else(|_| DEFAULT_GMX_URL.to_string()),
+        hl_url: std::env::var("SETL8_LIVE_HL_URL").unwrap_or_else(|_| DEFAULT_HL_URL.to_string()),
+        gmx_decimals: BTreeMap::new(),
         mids: BTreeMap::new(),
-        mids_at: 0,
+        price_tried_at: 0,
+        demand_until: 0,
         mock_proofs: std::env::var("SETL8_LIVE_MOCK_PROOFS").is_ok_and(|v| v == "1"),
         web3_js: std::env::var("SETL8_LIVE_WEB3_JS").ok().map(PathBuf::from).filter(|p| Path::new(p).is_file()),
         claims: Vec::new(),
@@ -950,6 +1128,18 @@ mod tests {
         for bad in ["", ".5", "-1", "1e5", "abc", "0", "0.0", "1.2.3", "99999999999999999999"] {
             assert_eq!(parse_e12(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_gmx_ticker_becomes_an_e12_mid() {
+        // BTC has 8 decimals: 829419936994195400000000000 / 10^22 = 82,941.99... USD
+        assert_eq!(gmx_mid_e12(829_419_936_994_195_400_000_000_000, 829_419_936_994_195_400_000_000_000, 8), Some(82_941_993_699_419_540));
+        // an 18-decimal token: the raw value is already 1e-12 USD
+        assert_eq!(gmx_mid_e12(152_970_540_433, 152_970_540_435, 18), Some(152_970_540_434));
+        // more than 18 decimals scales up; zero and overflow are refused
+        assert_eq!(gmx_mid_e12(5, 5, 20), Some(500));
+        assert_eq!(gmx_mid_e12(0, 0, 8), None);
+        assert_eq!(gmx_mid_e12(u128::MAX, 1, 8), None);
     }
 
     #[test]
