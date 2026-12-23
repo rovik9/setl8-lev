@@ -11,7 +11,8 @@ Written 14 and 15 Nov 2026 by hand without a compiler; built, corrected and run 
 | Devnet, without a wallet | PASS (read-only) | `/health`, `/markets`, `/tiers`, the page in a headless browser (first run, 15 Nov) |
 | Devnet, a real wallet buying and trading | NOT RUN | needs a human wallet; steps below |
 
-Both journeys were run against the final binary of this branch, each on a fresh local validator.
+Each journey ran on a fresh local validator: `journey2.mjs` against the final binary (f6dd524), `journey.mjs` against 857c85c. The one later
+change only adds the early-`Settle` check, which does not apply to the vault's first payout cycle, the only one `journey.mjs` runs.
 
 What `journey.mjs` proves: faucet; `open_account` from the transaction the host builds for the wallet; a signed 93-byte market order
 -> fill -> `post_journal` about 2 s later; close above +8%; `request_advance` + `/pass` in phase 1 and 2; `/finalize` refused with 6023
